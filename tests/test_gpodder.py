@@ -887,3 +887,53 @@ def test_outbound_actions_name_the_rotation_feed(gclient) -> None:
     actions = c.get("/api/2/episodes/radio.json?since=0", headers=basic_header()).get_json()["actions"]
     assert [a["podcast"] for a in actions] == [rf(fid)]
     assert actions[0]["episode"] == ep["audio_url"] and actions[0]["guid"] == ep["guid"]
+
+
+def test_stale_phone_finish_does_not_retire_paused_speaker(gclient) -> None:
+    """Speakers paused on A at 11:00; a near-end upload stamped 10:00 is
+    dropped and leaves A paused on the speakers with its Place intact."""
+    c, db, dj, player = gclient
+    on_air = _paused_on_air(db, dj, player)
+    db.set_resume(on_air["id"], 600, "2026-12-30T11:00:00Z")
+
+    body = [{"podcast": rf(on_air["feed_id"]), "episode": on_air["audio_url"],
+             "guid": on_air["guid"], "action": "play",
+             "timestamp": "2026-12-30T10:00:00",
+             "started": 0, "position": 3590, "total": 3600}]
+    c.post("/api/2/episodes/radio.json", json=body, headers=basic_header())
+
+    row = db.get_episode(on_air["id"])
+    assert row["status"] == "queued" and row["resume_seconds"] == 600
+    assert on_air["play_uri"] in player.queue_uris()
+
+    # A newer finish for the same paused track retires it without starting playback.
+    newer = [{"podcast": rf(on_air["feed_id"]), "episode": on_air["audio_url"],
+              "guid": on_air["guid"], "action": "play",
+              "timestamp": "2026-12-30T11:30:00",
+              "started": 0, "position": 3590, "total": 3600}]
+    c.post("/api/2/episodes/radio.json", json=newer, headers=basic_header())
+    assert db.get_episode(on_air["id"])["status"] == "played"
+    assert on_air["play_uri"] not in player.queue_uris()
+    assert player.state != "PLAYING"
+
+
+def test_gpodder_play_action_on_book_banks_place_without_leading(gclient) -> None:
+    c, db, dj, player = gclient
+    make_feed(db, "showa", 3)
+    dj.start()
+    dj.stop_off_air()
+    before = db.up_next_order()
+    series = make_feed(db, "saga", 2, duration=72_000)
+    db.set_feed_kind(series, "series")
+    book = db.episodes_for_feed(series)[-1]
+
+    body = [{"podcast": "https://saga/rss", "episode": book["audio_url"],
+             "guid": book["guid"], "action": "play",
+             "timestamp": "2026-12-30T12:00:00",
+             "started": 0, "position": 1200, "total": 72_000}]
+    c.post("/api/2/episodes/radio.json", json=body, headers=basic_header())
+
+    row = db.get_episode(book["id"])
+    assert row["resume_seconds"] == 1200 and row["status"] == "new"
+    assert db.up_next_order() == before
+

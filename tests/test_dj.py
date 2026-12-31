@@ -1957,3 +1957,136 @@ def test_status_names_each_stations_kind(db, cfg, player, dj) -> None:
     make_feed(db, "showa", 1)
     db.set_feed_kind(fid, "series")
     assert [s["kind"] for s in dj.status()["stations"]] == ["series", "station"]
+
+
+# ── paused-speaker device reports ─────────────────────────────────────
+class TestPausedSpeakerDeviceReports:
+    def test_ended_retires_paused_episode_and_play_starts_next(
+            self, db, cfg, player, dj) -> None:
+        make_feed(db, "showa", 4)
+        dj.start()
+        player.listen(600)
+        dj.tick()
+        dj.pause()
+        a, b = db.up_next_order()[:2]
+        a_uri = db.get_episode(a)["play_uri"]
+
+        dj.report_from_device(a, 1800, "ended")
+
+        row = db.get_episode(a)
+        assert row["status"] == "played" and row["review"] is None
+        assert a_uri not in player.queue_uris()
+        assert a not in db.up_next_order()
+        assert player.state == "PAUSED_PLAYBACK"
+        assert dj.play() is None
+        assert player.state == "PLAYING"
+        assert current_episode_row(db, player)["id"] == b
+
+    def test_skip_retires_paused_episode_as_dismissed(
+            self, db, cfg, player, dj) -> None:
+        make_feed(db, "showa", 4)
+        dj.start()
+        player.listen(600)
+        dj.tick()
+        dj.pause()
+        a, b = db.up_next_order()[:2]
+
+        dj.report_from_device(a, 600, "skip")
+
+        row = db.get_episode(a)
+        assert row["status"] == "played" and row["review"] == "never"
+        assert player.state == "PAUSED_PLAYBACK"
+        assert dj.play() is None
+        assert current_episode_row(db, player)["id"] == b
+
+    def test_ended_on_paused_last_episode_goes_off_air(
+            self, db, cfg, player, dj) -> None:
+        fid = make_feed(db, "showa", 2)
+        eps = db.episodes_for_feed(fid)
+        a, b = eps[-1]["id"], eps[0]["id"]
+        db.set_up_next([a])
+        dj.start()
+        player.listen(600)
+        dj.tick()
+        dj.pause()
+        # Keep only A on the speaker; leave B waiting in the saved order.
+        for idx in range(len(player.queue) - 1, 0, -1):
+            player.remove_from_queue(idx)
+        db.revert_to_new(b)
+        db.set_up_next([a, b])
+
+        dj.report_from_device(a, 1800, "ended")
+
+        assert db.get_episode(a)["status"] == "played"
+        assert db.kv_get("dj_state") == "stopped"
+        assert player.state == "STOPPED"
+        assert dj.status()["now_playing"]["episode_id"] == b
+
+    def test_play_rebuilds_next_episode_when_removal_leaves_speaker_stopped(
+            self, db, cfg, player, dj) -> None:
+        player.stop_on_current_remove = True
+        make_feed(db, "showa", 4)
+        dj.start()
+        player.listen(600)
+        dj.tick()
+        dj.pause()
+        a, b = db.up_next_order()[:2]
+
+        dj.report_from_device(a, 1800, "ended")
+
+        assert player.state == "STOPPED"
+        dj.tick()
+        assert player.state == "STOPPED"  # pause flag kept: tick stays quiet
+        assert dj.play() is None
+        assert player.state == "PLAYING"
+        assert current_episode_row(db, player)["id"] == b
+
+    @pytest.mark.parametrize("event,review,keeps_place", [
+        ("ended", None, False),
+        ("skip", "never", True),
+    ])
+    def test_device_finish_or_skip_on_paused_book_goes_off_air(
+            self, db, cfg, player, dj, event, review, keeps_place) -> None:
+        make_feed(db, "showa", 3)
+        dj.start()
+        dj.stop_off_air()
+        saved_head = db.up_next_order()[0]
+        series = make_feed(db, "saga", 2)
+        db.set_feed_kind(series, "series")
+        book = db.episodes_for_feed(series)[-1]["id"]
+        db.set_resume(book, 3600)
+        assert dj.play_episode(book, "now") is None
+        player.listen(4000)
+        dj.tick()
+        dj.pause()
+
+        dj.report_from_device(book, 4000, event)
+
+        row = db.get_episode(book)
+        assert row["status"] == "played" and row["review"] == review
+        assert (row["resume_seconds"] == 4000) is keeps_place
+        assert db.kv_get("dj_state") == "stopped"
+        assert player.queue == []
+        assert dj.status()["now_playing"]["episode_id"] == saved_head
+
+    def test_progress_for_track_speaker_just_advanced_onto_is_ignored(
+            self, db, cfg, player, dj) -> None:
+        """Within one tick of Sonos advancing, resume_episode_id still names
+        the previous track. A progress report for the new track must not move
+        or overwrite the playing speaker."""
+        make_feed(db, "showa", 4)
+        dj.start()
+        player.listen(1700)
+        dj.tick()
+        first = current_episode_row(db, player)["id"]
+        assert db.kv_get("resume_episode_id") == str(first)
+        player.advance_to(1)
+        player.listen(45)
+        second = current_episode_row(db, player)["id"]
+        assert second != first
+
+        dj.report_from_device(second, 900, "progress")
+
+        assert player.seeks == [] and player.position == 45
+        assert db.get_episode(second)["resume_seconds"] is None
+
