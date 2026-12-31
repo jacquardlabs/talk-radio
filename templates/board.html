@@ -1,104 +1,122 @@
 {% extends "base.html" %}
 
 {% block style %}
-/* ── on air: the program clock and what's playing ─────────────────── */
-.stage { display: grid; grid-template-columns: 340px 1fr; gap: 56px; align-items: center; padding: 44px 0 8px; }
-.dial { width: 340px; }
-.dial svg { width: 100%; aspect-ratio: 1; overflow: visible; display: block; }
-.dial .face { fill: var(--panel); }
-.dial .tick { stroke: var(--slate); stroke-width: 1.2; }
-.dial .tick.hr { stroke: var(--ink); stroke-width: 2.2; }
-.dial .num { fill: var(--slate); font: 500 14px var(--figures); text-anchor: middle; dominant-baseline: central; }
-.dial .seg { fill: none; stroke-width: 16; }
-.dial .seg.left { stroke: var(--arc); }
-.dial .seg.done { stroke: var(--ink); }
-.dial .seg.done.news { stroke: var(--tally); }
-.dial .hand { stroke: var(--ink); stroke-linecap: round; }
-.dial .hand.h { stroke-width: 6; }
-.dial .hand.m { stroke-width: 4; }
-.dial .hand.s { stroke: var(--tally); stroke-width: 1.8; }
-.dial .hub { fill: var(--tally); }
-.dial .hub-in { fill: var(--panel); }
-.dial .pin { fill: var(--ink); }
-.dial .pinl { fill: var(--ink); font: 600 12px var(--font); text-anchor: middle; dominant-baseline: central; }
-.dial .pinl.sleep { fill: var(--slate); }
+/* ── on air: now playing deck ─────────────────────────────────────── */
+.deck {
+  margin: 28px 0 26px; padding: 24px 28px; border-radius: 12px;
+  background: var(--panel); border: 1px solid var(--hair);
+  display: grid; grid-template-columns: 96px 1fr; gap: 24px; align-items: start;
+}
+.deck-art-wrap { width: 96px; height: 96px; flex: none; }
+.deck-art {
+  width: 96px; height: 96px; border-radius: 8px; object-fit: cover;
+  background: var(--paper); border: 1px solid var(--hair);
+}
+.deck-art-fallback {
+  width: 96px; height: 96px; border-radius: 8px;
+  background: var(--paper); border: 1px solid var(--hair);
+  display: grid; place-items: center; color: var(--arc);
+  font-weight: 700; font-size: 22px; letter-spacing: -.02em; user-select: none;
+}
+.deck.idle .deck-art-fallback { color: var(--slate); }
 
 .now { min-width: 0; }
-.now-head { display: flex; align-items: center; gap: 14px; }
-.deck-art { width: 64px; height: 64px; border-radius: 10px; object-fit: cover; flex: none; background: var(--hair); }
-.np-eyebrow { min-width: 0; display: grid; gap: 2px; }
-.np-show { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.np-date { color: var(--slate); font-size: 14px; }
-.roomswrap { margin-left: auto; flex: none; }
+.now-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; margin-bottom: 6px;
+}
+.np-eyebrow {
+  min-width: 0; display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+  font-size: 13px; color: var(--slate);
+}
+.np-status {
+  font-size: 11px; font-weight: 700; letter-spacing: .06em;
+  text-transform: uppercase; color: var(--slate);
+}
+.np-status.live { color: var(--tally); }
+.np-status.device { color: var(--arc); }
+.np-show { color: var(--ink); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 34ch; }
+.np-eyebrow .pri { color: var(--tally); font-weight: 600; }
+.np-eyebrow .np-kind { color: var(--arc); font-weight: 600; }
+.np-date { color: var(--slate); }
+.now-head-end { display: flex; align-items: center; gap: 12px; margin-left: auto; flex: none; }
+.roomswrap { flex: none; }
+#btn-rooms { min-height: 36px; padding: 0 12px; font-size: 13px; background: var(--paper); }
 .rooms-flap { min-width: 300px; }
 .np-title {
-  font-size: clamp(28px, 3.4vw, 42px); line-height: 1.08; font-weight: 600; letter-spacing: -.02em;
-  margin: 18px 0 12px; text-wrap: balance; max-width: 20ch;
-  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+  font-size: clamp(22px, 2.4vw, 26px); line-height: 1.2; font-weight: 700; letter-spacing: -.02em;
+  margin: 2px 0 6px; text-wrap: balance;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
-.np-meta { font-size: 17px; }
+.np-meta { font-size: 13px; color: var(--slate); white-space: nowrap; }
 /* off air there is no episode to seek through */
 .now.idle .seekrow { display: none; }
 .np-meta:empty { display: none; }
-.np-meta b { font-weight: 600; }
-/* the episode's summary: three lines at rest, all of it on More */
-.npdesc { margin-top: 10px; }
-.npdesc.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.more-link { min-height: 44px; padding: 0; border: 0; background: none; color: var(--ink); font: 600 15px var(--font);
-  cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
-/* the visible bar is 6px; padding grows the touch target to 44px */
+.np-meta b { font-weight: 600; color: var(--ink); }
+/* episode summary: two lines at rest, full text on More */
+.npdesc { margin-top: 2px; font-size: 14px; line-height: 1.48; }
+.npdesc.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.more-link {
+  min-height: 36px; padding: 0; border: 0; background: none; color: var(--arc);
+  font: 600 13px var(--font); cursor: pointer; text-decoration: underline; text-underline-offset: 3px;
+}
 /* seeking sits with the seek bar: a step back, the bar and its times, a step on */
-.seekrow { display: flex; align-items: flex-start; gap: 6px; margin-top: 10px; }
+.seekrow { display: flex; align-items: flex-start; gap: 10px; margin-top: 14px; }
 .seekmid { flex: 1; min-width: 0; }
-.seekstep { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; border: 0;
-  background: none; color: var(--slate); cursor: pointer; }
-.seekstep:hover { color: var(--ink); background: var(--hover); }
-.seekstep:disabled { opacity: .45; cursor: default; background: none; }
-.seekrow > .seekstep:first-child { margin-left: -11px; }
-.seekrow > .seekstep:last-child { margin-right: -11px; }
-.track { position: relative; height: 44px; margin: 0 0 -8px; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; }
-.track::before { content: ""; position: absolute; left: 0; right: 0; top: 19px; height: 6px; border-radius: 3px; background: var(--hair); }
-.track .fill { position: absolute; left: 0; top: 19px; height: 6px; width: 0; border-radius: 3px; background: var(--ink); }
-.track .mark { position: absolute; top: 14px; left: 0; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%;
-  background: var(--ink); box-shadow: 0 0 0 3px var(--paper); }
-.times { display: flex; justify-content: space-between; font-size: 13px; color: var(--slate); }
-.chbar { display: flex; align-items: center; gap: 6px; margin-top: 12px; }
+.seekstep {
+  flex: none; position: relative; display: grid; place-items: center;
+  width: 40px; height: 32px; margin-top: 4px; border-radius: 6px;
+  border: 1px solid var(--hair); background: var(--paper); color: var(--ink);
+  font: 600 11px var(--figures); font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.seekstep::after { content: ""; position: absolute; inset: -6px -2px; }
+.seekstep:hover { background: var(--hover); border-color: var(--slate); }
+.seekstep:disabled { opacity: .45; cursor: default; background: var(--paper); border-color: var(--hair); }
+.track { position: relative; height: 40px; margin: 0 0 -10px; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; }
+.track::before { content: ""; position: absolute; left: 0; right: 0; top: 18px; height: 5px; border-radius: 3px; background: var(--hair); }
+.track .fill { position: absolute; left: 0; top: 18px; height: 5px; width: 0; border-radius: 3px; background: var(--arc); }
+.track .mark { position: absolute; top: 13.5px; left: 0; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%;
+  background: var(--arc); box-shadow: 0 0 0 2px var(--panel); }
+.times { display: flex; justify-content: space-between; font-size: 12px; color: var(--slate); }
+.chbar { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
 .chstep { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; border: 0;
   background: none; color: var(--slate); cursor: pointer; }
 .chstep:hover { color: var(--ink); background: var(--hover); }
 .chstep:disabled { opacity: .4; cursor: default; background: none; }
 .chwrap { flex: 1; min-width: 0; }
-.chpick { max-width: 100%; justify-content: space-between; gap: 8px; }
+.chpick { max-width: 100%; justify-content: space-between; gap: 8px; min-height: 38px; background: var(--paper); }
 .chpick .ch-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ch-flap { max-height: 320px; overflow-y: auto; min-width: min(360px, 86vw); }
 .ch-flap button { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .ch-flap button.cur { font-weight: 600; color: var(--ink); background: var(--hover); }
-.ch-flap .ch-t { color: var(--slate); font-family: var(--figures); font-size: 13px; flex: none; }
+.ch-flap .ch-t { color: var(--slate); font-family: var(--figures); font-variant-numeric: tabular-nums; font-size: 12px; flex: none; }
 .book-prog { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 12px; color: var(--slate); }
 .book-bar { flex: 1; height: 3px; border-radius: 2px; background: var(--hair); overflow: hidden; }
-.book-fill { height: 100%; width: 0; background: var(--slate); border-radius: 2px; }
+.book-fill { height: 100%; width: 0; background: var(--arc); border-radius: 2px; }
 
-/* One row where the column is wide enough. Where it is not, an upright
-   tablet, level and off air wrap under the verbs. */
-.transport { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 22px; }
-.transport button.tab { min-height: 56px; }
-button.tab.tplay { min-width: 148px; background: var(--ink); color: var(--paper); border-color: var(--ink); font-size: 17px; font-weight: 600; }
+/* Single transport row on desktop; docked bar on mobile */
+.transport { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 18px; }
+.transport button.tab { min-height: 44px; }
+button.tab.tplay {
+  min-width: 124px; padding: 0 22px; background: var(--ink); color: var(--paper);
+  border-color: var(--ink); font-size: 14px; font-weight: 700;
+}
 button.tab.tplay svg { fill: currentColor; stroke: none; }
 button.tab.tplay:hover { background: color-mix(in srgb, var(--ink) 88%, var(--paper)); }
-.vol { display: flex; align-items: center; gap: 12px; min-height: 56px; color: var(--slate); cursor: pointer;
+.vol { display: flex; align-items: center; gap: 10px; min-height: 44px; color: var(--slate); cursor: pointer;
   touch-action: none; user-select: none; -webkit-user-select: none; border-radius: 999px; }
-.vol .meter { position: relative; flex: 1 1 auto; min-width: 48px; max-width: 200px; height: 4px; border-radius: 2px; background: var(--hair); }
+.vol .meter { position: relative; flex: 1 1 auto; min-width: 56px; max-width: 160px; height: 4px; border-radius: 2px; background: var(--hair); }
 .vol .meter .fill { position: absolute; inset: 0 auto 0 0; width: calc(var(--vol, 0) * 1%); border-radius: 2px; background: var(--slate); }
-.vol .meter .fill::after { content: ""; position: absolute; right: -8px; top: -6px; width: 16px; height: 16px; border-radius: 50%; background: var(--ink); }
-.vol .val { min-width: 2ch; font-size: 15px; }
-/* Skip is a split pill like the power switch: the verb, then the rest */
+.vol .meter .fill::after { content: ""; position: absolute; right: -7px; top: -5px; width: 14px; height: 14px; border-radius: 50%; background: var(--ink); }
+.vol .val { min-width: 2ch; font-size: 13px; color: var(--ink); }
+/* Skip is a split pill: primary verb on left, keep-episode menu on right */
 .skipwrap { display: flex; }
-.skipwrap > button.tab:first-child { border-radius: 999px 0 0 999px; padding: 0 14px 0 20px; }
-.skipwrap > button.tab.skipcaret { border-radius: 0 999px 999px 0; margin-left: -1px; padding: 0 14px 0 10px; color: var(--slate); }
+.skipwrap > button.tab:first-child { border-radius: 999px 0 0 999px; padding: 0 12px 0 18px; }
+.skipwrap > button.tab.skipcaret { border-radius: 0 999px 999px 0; margin-left: -1px; padding: 0 12px 0 9px; color: var(--slate); }
 /* Level: the slider itself where there is room, and on a phone a button
    that opens it full width. One slider either way; its flap just stops
    being a flap on a wide screen. */
-.volwrap { flex: 1 1 140px; min-width: 0; margin-left: 8px; }
+.volwrap { flex: 1 1 140px; min-width: 0; margin-left: 6px; }
 button.tab.volbtn { display: none; }
 @media (min-width: 761px) {
   .volflap, .volflap[hidden] { display: block !important; position: static; min-width: 0; padding: 0;
@@ -108,101 +126,125 @@ button.tab.volbtn { display: none; }
 .powerwrap { display: flex; margin-left: auto; }
 @media (min-width: 761px) { .powerwrap .flap { left: auto; right: 0; } }
 #btn-sleep .car { display: inline-flex; color: var(--slate); }
-#btn-sleep .short { display: none; font-family: var(--figures); }
-#btn-sleep.timing { font-weight: 600; }
+#btn-sleep .short { display: none; font-family: var(--figures); font-variant-numeric: tabular-nums; }
+#btn-sleep.timing { font-weight: 600; border-color: var(--arc); color: var(--arc); }
 
 /* rooms: the checkbox is membership, the name chooses which room is the station */
 .spk-list { display: grid; gap: 2px; padding: 4px; }
-.spk { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 10px; border-radius: 10px; }
-.spk input[type="checkbox"] { accent-color: var(--ink); width: 20px; height: 20px; }
+.spk { display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 0 10px; border-radius: 8px; }
+.spk input[type="checkbox"] { accent-color: var(--arc); width: 18px; height: 18px; }
 .spk input[type="checkbox"]:disabled { opacity: .5; cursor: not-allowed; }
-.spk-name { background: none; border: 0; padding: 8px 0; color: var(--slate); font: 500 16px var(--font); cursor: pointer; text-align: left; }
+.spk-name { background: none; border: 0; padding: 8px 0; color: var(--slate); font: 500 14px var(--font); cursor: pointer; text-align: left; }
 .spk-name:hover, .spk-name.on { color: var(--ink); }
-.spk-name.on::after { content: "Station"; margin-left: 10px; font-size: 13px; font-weight: 400; color: var(--slate); }
-.spk-note { color: var(--slate); font-size: 13px; }
-.spk-empty { color: var(--slate); padding: 8px 10px; }
-.rooms-flap .spk-list + button { border-top: 1px solid var(--hair); border-radius: 0 0 10px 10px; margin-top: 4px; }
+.spk-name.on::after { content: "Station"; margin-left: 10px; font-size: 12px; font-weight: 400; color: var(--arc); }
+.spk-note { color: var(--slate); font-size: 12px; }
+.spk-empty { color: var(--slate); padding: 8px 10px; font-size: 14px; }
+.rooms-flap .spk-list + button { border-top: 1px solid var(--hair); border-radius: 0 0 8px 8px; margin-top: 4px; }
+
+/* ── programme timeline bar ────────────────────────────────────────── */
+.timeline {
+  display: flex; gap: 3px; margin: 14px 0 12px;
+  overflow-x: auto; max-width: 100%; scrollbar-width: thin;
+}
+.tblock {
+  flex: 1 1 112px; min-width: 112px;
+  padding: 7px 10px; border-radius: 4px;
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  border-top: 3px solid color-mix(in srgb, var(--slate) 38%, var(--hair));
+  display: flex; flex-direction: column; gap: 2px;
+  overflow: hidden;
+}
+.tblock.live { border-top-color: var(--arc); }
+.tblock.news { border-top-color: var(--tally); }
+.tblock.book { border-top-color: color-mix(in srgb, var(--arc) 55%, var(--slate)); }
+.tblock-time { font-size: 11px; font-weight: 600; line-height: 1.2; color: var(--slate); }
+.tblock.live .tblock-time { color: var(--arc); }
+.tblock.news .tblock-time { color: var(--tally); }
+.tblock-show {
+  font-size: 12px; font-weight: 500; line-height: 1.25; color: var(--slate);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.tblock.live .tblock-show, .tblock.news .tblock-show, .tblock.book .tblock-show { color: var(--ink); }
 
 /* ── up next: a program guide ──────────────────────────────────────── */
-#departures { border-top: 1px solid var(--hair); }
+#departures { border-top: 0; }
 .qrow {
-  display: grid; grid-template-columns: 24px 56px 48px 1fr auto 44px; gap: 0 16px; align-items: center;
-  padding: 12px 0; border-bottom: 1px solid var(--hair);
+  display: grid; grid-template-columns: 24px 54px 40px 1fr auto 44px; gap: 0 14px; align-items: center;
+  padding: 13px 0; border-bottom: 1px solid var(--hair);
 }
 .grip { width: 24px; height: 44px; border: 0; background: none; color: var(--slate); cursor: grab; touch-action: none; display: grid; place-items: center; }
 .grip:hover { color: var(--ink); }
 .qrow.dragging { cursor: grabbing; user-select: none; position: relative; z-index: 2; background: var(--panel);
-  box-shadow: var(--shadow); border-radius: 12px; }
+  box-shadow: var(--shadow); border-radius: 10px; }
 .qrow.dragging .grip { cursor: grabbing; color: var(--ink); }
-.at { font-size: 17px; font-weight: 600; }
+.at { font-size: 14px; font-weight: 600; color: var(--arc); }
 .at.news { color: var(--tally); }
-.qrow img, .qrow .noart { width: 48px; height: 48px; border-radius: 8px; object-fit: cover; background: var(--hair); }
+.qrow img, .qrow .noart { width: 40px; height: 40px; border-radius: 6px; object-fit: cover; background: var(--panel); border: 1px solid var(--hair); }
 .qmain { min-width: 0; }
-.qtitle { font-size: 17px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.qtitle .news { color: var(--tally); font-weight: 600; margin-right: 8px; }
-.qmeta { display: flex; align-items: center; gap: 0; color: var(--slate); font-size: 14px; white-space: nowrap; overflow: hidden; }
-.qmeta .pd::before { content: ""; display: inline-block; width: 1.2em; }
+.qtitle { font-size: 15px; font-weight: 600; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qtitle .news { color: var(--tally); font-weight: 700; margin-right: 8px; }
+.qmeta { display: flex; align-items: center; gap: 0; color: var(--slate); font-size: 13px; white-space: nowrap; overflow: hidden; margin-top: 2px; }
+.qmeta .pd::before { content: ""; display: inline-block; width: 1.1em; }
 /* a long show name gives way; the date and the notes caret never do */
 .qmeta .showlink { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .qmeta .pd, .qmeta .disc, .qpin { flex: none; }
-.qpin { display: inline-flex; margin-right: 6px; color: var(--ink); }
-.qpin svg { width: 13px; height: 13px; fill: currentColor; }
-.dur { color: var(--slate); font-size: 15px; text-align: right; }
+.qpin { display: inline-flex; margin-right: 6px; color: var(--arc); }
+.qpin svg { width: 12px; height: 12px; fill: currentColor; }
+.dur { color: var(--slate); font-size: 13px; text-align: right; }
 .qact .tab.more, .ep-actions .tab.more { width: 44px; padding: 0; border-color: transparent; color: var(--slate); }
 .qact .tab.more:hover, .ep-actions .tab.more:hover { color: var(--ink); }
-.qdesc { grid-column: 4 / -1; margin: 6px 0 2px; }
+.qdesc { grid-column: 4 / -1; margin: 6px 0 2px; font-size: 14px; }
 .empty-queue { padding: 22px 0; color: var(--slate); border-bottom: 1px solid var(--hair); }
 
 /* ── the log: wake, earlier, wouldn't play ─────────────────────────── */
-.basement { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 32px; margin-top: 44px; }
+.basement { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 28px; margin-top: 36px; }
 .basement > button {
-  display: grid; gap: 4px; align-content: start; text-align: left; padding: 12px 0; min-height: 44px;
-  background: none; border: 0; border-top: 2px solid var(--ink); color: var(--slate); font: 400 15px/1.45 var(--font); cursor: pointer;
+  display: grid; gap: 3px; align-content: start; text-align: left; padding: 12px 0; min-height: 44px;
+  background: none; border: 0; border-top: 1px solid var(--hair); color: var(--slate); font: 400 14px/1.45 var(--font); cursor: pointer;
 }
 .basement > button[hidden] { display: none; }
 .basement > button b { color: var(--ink); font-weight: 600; display: flex; align-items: center; gap: 4px; }
-.basement > button b svg { width: 16px; height: 16px; transition: transform .15s; }
+.basement > button b svg { width: 15px; height: 15px; transition: transform .15s; }
 .basement > button[aria-expanded="true"] b svg { transform: rotate(180deg); }
 .basement > button:hover b { text-decoration: underline; text-underline-offset: 3px; }
-.bpanel { margin-top: 18px; padding: 8px 20px 18px; border-radius: 16px; background: var(--panel); }
+.bpanel { margin-top: 14px; padding: 8px 20px 18px; border-radius: 12px; background: var(--panel); border: 1px solid var(--hair); }
 .svc-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 12px 0; border-bottom: 1px solid var(--hair); }
 .svc-row:last-child { border-bottom: 0; }
-.svc-row .m { color: var(--slate); font-size: 14px; }
+.svc-row .m { color: var(--slate); font-size: 13px; }
 .svc-row .spacer { flex: 1; }
-.svc-row .pri { color: var(--tally); font-weight: 500; }
-.sched-time { font: 600 24px var(--figures); }
+.svc-row .pri { color: var(--tally); font-weight: 600; }
+.sched-time { font: 600 22px var(--figures); font-variant-numeric: tabular-nums; }
 .svc-row.off .sched-time, .svc-row.off .chips { opacity: .45; }
 .chips { display: flex; gap: 4px; }
-.chip { width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--hair); background: none;
-  color: var(--slate); font: 600 14px var(--font); cursor: pointer; }
+.chip { width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--hair); background: none;
+  color: var(--slate); font: 600 13px var(--font); cursor: pointer; }
 .chip.on { background: var(--ink); border-color: var(--ink); color: var(--paper); }
 .chip.mini { display: grid; place-items: center; width: 24px; height: 24px; font-size: 11px; cursor: default; }
 form.inline { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
 
 @media (max-width: 760px) {
-  /* The clock and the two numbers it draws share the top row; the deck,
-     the seek bar, and the start of Up next follow on the same screen. */
-  .stage { grid-template-columns: 136px 1fr; gap: 0 18px; padding: 16px 0 0; justify-items: stretch; }
-  .dial { width: 136px; grid-column: 1; grid-row: 1; }
-  .dial .num, #dial-pins { display: none; }   /* too small to read here; Wake keeps its line below */
+  .deck {
+    grid-template-columns: 56px 1fr; gap: 10px 14px;
+    padding: 16px; margin: 16px 0 20px;
+  }
+  .deck-art-wrap, .deck-art, .deck-art-fallback { width: 56px; height: 56px; font-size: 16px; }
   .now { display: contents; }
-  .np-meta { grid-column: 2; grid-row: 1; font-size: 16px; color: var(--slate); }
-  .np-meta b { display: block; font-size: 26px; line-height: 1.15; letter-spacing: -.02em; color: var(--ink); }
-  .np-meta .sep { display: none; }
-  .np-meta .fig { color: var(--ink); font-weight: 600; }
-  .now-head, .np-title, .npdesc, .more-link, .seekrow { grid-column: 1 / -1; }
-  .now-head { margin-top: 16px; }
-  .deck-art { width: 48px; height: 48px; border-radius: 8px; }
-  .np-title { font-size: 24px; max-width: none; margin: 12px 0 6px; }
+  .now-head {
+    grid-column: 2; grid-row: 1; margin-bottom: 0;
+    display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; align-items: start;
+  }
+  .now-head-end { display: contents; }
+  .np-eyebrow { grid-column: 1; grid-row: 1; }
+  .roomswrap { grid-column: 2; grid-row: 1; }
+  .np-meta { grid-column: 1 / -1; grid-row: 2; font-size: 13px; white-space: normal; }
+  .np-show { max-width: 100%; }
+  .np-title, .npdesc, .more-link, .chbar, .seekrow { grid-column: 1 / -1; }
+  .np-title { font-size: 20px; margin: 2px 0 4px; }
   .npdesc { margin-top: 0; }
-  .npdesc.clamp { -webkit-line-clamp: 2; }
   .more-link { justify-self: start; margin-block: -4px; }
-  /* off air, the dial's neighbour says so, and when it goes back on */
-  .now.idle .now-head { grid-column: 2; grid-row: 1; margin-top: 0; }
-  .now.idle .np-show { font-size: 26px; font-weight: 600; letter-spacing: -.02em; }
-  .now.idle .np-title { margin-top: 16px; }
   #btn-rooms .lbl { display: none; }
-  #btn-rooms { width: 44px; padding: 0; }
+  #btn-rooms { width: 44px; min-height: 44px; padding: 0; }
   .qmeta .pd { display: none; }
   /* the transport docks like a remote, one row: the verbs that get used,
      then level and off air, which open as sheets */
@@ -210,30 +252,32 @@ form.inline { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; ma
   .transport {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; margin: 0; gap: 8px; flex-wrap: nowrap;
     padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); background: var(--panel);
-    border-top: 1px solid var(--hair); box-shadow: 0 -8px 24px rgb(0 0 0 / .08);
+    border-top: 1px solid var(--hair); box-shadow: 0 -8px 24px rgb(0 0 0 / .22);
   }
-  .transport button.tab { min-height: 52px; }
+  .transport button.tab { min-height: 48px; }
   button.tab.tplay { flex: 1; min-width: 0; padding: 0 12px; }
-  .skipwrap > button.tab:first-child { padding: 0 12px 0 16px; }
+  .skipwrap > button.tab:first-child { padding: 0 12px 0 14px; }
   .volwrap { flex: none; margin: 0; }
-  button.tab.volbtn { display: inline-flex; gap: 6px; padding: 0 14px; }
-  .volbtn .val { font-family: var(--figures); min-width: 2ch; }
-  .volflap .vol { min-height: 64px; padding: 0 14px 4px; }
+  button.tab.volbtn { display: inline-flex; gap: 6px; padding: 0 12px; }
+  .volbtn .val { font-family: var(--figures); font-variant-numeric: tabular-nums; min-width: 2ch; }
+  .volflap .vol { min-height: 60px; padding: 0 14px 4px; }
   .volflap .vol .meter { max-width: none; }
   .powerwrap { margin-left: 0; }
-  #btn-sleep { width: 52px; padding: 0; }
+  #btn-sleep { width: 48px; padding: 0; }
   #btn-sleep .lbl, #btn-sleep .car { display: none; }
   /* armed, the switch turns solid and counts down in place of its icon */
-  #btn-sleep.timing { width: auto; min-width: 52px; padding: 0 12px; background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  #btn-sleep.timing { width: auto; min-width: 48px; padding: 0 12px; background: var(--ink); color: var(--paper); border-color: var(--ink); }
   #btn-sleep.timing svg { display: none; }
   #btn-sleep.timing .short { display: inline; }
+  .timeline { margin: 12px 0 10px; }
+  .tblock { flex: 0 0 auto; min-width: 126px; max-width: 184px; }
   .sect { margin-top: 20px; }
   .qrow { grid-template-columns: 20px 46px 1fr 44px; gap: 0 10px; }
   .qrow img, .qrow .noart, .dur { display: none; }
-  .qtitle { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: 16px; }
-  .at { font-size: 15px; }
+  .qtitle { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: 15px; }
+  .at { font-size: 14px; }
   .qdesc { grid-column: 3 / -1; }
-  .basement { grid-template-columns: 1fr; }
+  .basement { grid-template-columns: 1fr; margin-top: 24px; }
 }
 /* narrower phones give up words before they give up controls */
 @media (max-width: 379px) {
@@ -245,29 +289,35 @@ form.inline { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; ma
 {% endblock %}
 
 {% block content %}
-<section class="stage">
-  <div class="dial" id="dial"></div>
-  <div class="now">
+<section class="deck idle" id="deck">
+  <div class="deck-art-wrap">
+    <img class="deck-art" id="np-art" alt="" hidden>
+    <div class="deck-art-fallback" id="np-art-fallback" aria-hidden="true">
+      <svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8"/></svg>
+    </div>
+  </div>
+  <div class="now idle">
     <div class="now-head">
-      <img class="deck-art" id="np-art" alt="" hidden>
-      <div class="np-eyebrow" id="np-label"><span class="np-show">Off air</span></div>
-      <!-- One chip says where it's playing and opens the list of rooms. -->
-      <span class="flapwrap roomswrap">
-        <button type="button" class="tab small" id="btn-rooms" data-flap="rooms-flap"
-                aria-haspopup="true" aria-expanded="false">Rooms</button>
-        <div class="flap right rooms-flap" id="rooms-flap" data-flap-keep hidden>
-          <div class="spk-list" id="speakers" role="group" aria-label="Speakers"></div>
-          <button type="button" id="btn-scan">Scan for speakers <i>takes a few seconds</i></button>
-          <button type="button" data-player="group_all">Group all <i>every room plays</i></button>
-          <!-- Up Next in this browser instead: the speakers go off air. -->
-          <button type="button" id="btn-device"></button>
-          <!-- Opt-in browser media controls / Now Playing bridge for Sonos speakers. -->
-          <button type="button" id="btn-media-bridge" hidden></button>
-        </div>
-      </span>
+      <div class="np-eyebrow" id="np-label"><span class="np-status">Off air</span></div>
+      <div class="now-head-end">
+        <div class="np-meta fig" id="np-meta"></div>
+        <!-- One chip says where it's playing and opens the list of rooms. -->
+        <span class="flapwrap roomswrap">
+          <button type="button" class="tab small" id="btn-rooms" data-flap="rooms-flap"
+                  aria-haspopup="true" aria-expanded="false">Rooms</button>
+          <div class="flap right rooms-flap" id="rooms-flap" data-flap-keep hidden>
+            <div class="spk-list" id="speakers" role="group" aria-label="Speakers"></div>
+            <button type="button" id="btn-scan">Scan for speakers <i>takes a few seconds</i></button>
+            <button type="button" data-player="group_all">Group all <i>every room plays</i></button>
+            <!-- Up Next in this browser instead: the speakers go off air. -->
+            <button type="button" id="btn-device"></button>
+            <!-- Opt-in browser media controls / Now Playing bridge for Sonos speakers. -->
+            <button type="button" id="btn-media-bridge" hidden></button>
+          </div>
+        </span>
+      </div>
     </div>
     <h1 class="np-title" id="np-title">Press Play to go on air</h1>
-    <div class="np-meta" id="np-meta"></div>
     <div class="npdesc clamp" id="np-desc" hidden></div>
     <button type="button" class="more-link" id="np-more" aria-expanded="false" aria-controls="np-desc" hidden>More</button>
     <div class="chbar" id="ch-bar" hidden>
@@ -279,7 +329,7 @@ form.inline { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; ma
       <button type="button" class="chstep" id="btn-ch-next" title="Next chapter" aria-label="Next chapter"><svg class="i sm" viewBox="0 0 24 24"><path d="M18 6v12M6 6l9 6-9 6V6z"/></svg></button>
     </div>
     <div class="seekrow">
-      <button type="button" class="seekstep" data-player="back_15" title="Back 15 seconds" aria-label="Back 15 seconds"><svg class="i" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4h4"/></svg></button>
+      <button type="button" class="seekstep fig" data-player="back_15" title="Back 15 seconds" aria-label="Back 15 seconds">-15</button>
       <div class="seekmid">
         <div class="track" id="track" title="Drag to seek">
           <div class="fill" id="track-fill"></div>
@@ -291,7 +341,7 @@ form.inline { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; ma
           <span class="fig" id="book-label"></span>
         </div>
       </div>
-      <button type="button" class="seekstep" data-player="fwd_30" title="Forward 30 seconds" aria-label="Forward 30 seconds"><svg class="i" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v4h-4"/></svg></button>
+      <button type="button" class="seekstep fig" data-player="fwd_30" title="Forward 30 seconds" aria-label="Forward 30 seconds">+30</button>
     </div>
 
     <div class="transport" data-dock>
@@ -348,6 +398,7 @@ form.inline { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; ma
 <div class="sect"><h2>Up next</h2><span class="aside" id="until"></span>
   <span class="end"><button type="button" class="tab small" id="btn-refresh"
     title="Re-roll everything the DJ picked; episodes you kept stay">Refresh all</button></span></div>
+<div class="timeline" id="timeline" role="region" aria-label="Programme timeline" hidden></div>
 <div id="departures"></div>
 
 <div class="basement">
@@ -445,10 +496,10 @@ function paintNowPlaying(np, pos, playing, paused) {
     }
     if (playing) {
       $("np-meta").innerHTML = ch.dur
-        ? `<b>${fmtMins(Math.max(60, ch.remain))} left in chapter</b><span class="sep">, </span>ends at <span class="fig">${hm(new Date(Date.now() + ch.remain * 1000))}</span>`
+        ? `<b>${fmtMins(Math.max(60, ch.remain))} left in ch.</b> &middot; ends <span class="fig">${hm(new Date(Date.now() + ch.remain * 1000))}</span>`
         : "";
     } else {
-      $("np-meta").innerHTML = `<b>${paused ? "Paused" : "Stopped"}</b><span class="sep"> </span>at <span class="fig">${fmt(ch.elapsed)}</span> in chapter`;
+      $("np-meta").innerHTML = `<b>${paused ? "Paused" : "Stopped"}</b> at <span class="fig">${fmt(ch.elapsed)}</span>`;
     }
     const pct = ch.dur ? Math.min(100, 100 * ch.elapsed / ch.dur) : 0;
     $("track-fill").style.width = `${pct}%`;
@@ -469,10 +520,10 @@ function paintNowPlaying(np, pos, playing, paused) {
   const remain = dur ? dur - pos : 0;
   if (playing) {
     $("np-meta").innerHTML = dur
-      ? `<b>${fmtMins(Math.max(60, remain))} left</b><span class="sep">, </span>ends at <span class="fig">${hm(new Date(Date.now() + remain * 1000))}</span>`
+      ? `<b>${fmtMins(Math.max(60, remain))} left</b> &middot; ends <span class="fig">${hm(new Date(Date.now() + remain * 1000))}</span>`
       : "";
   } else {
-    $("np-meta").innerHTML = `<b>${paused ? "Paused" : "Stopped"}</b><span class="sep"> </span>at <span class="fig">${fmt(pos)}</span>`;
+    $("np-meta").innerHTML = `<b>${paused ? "Paused" : "Stopped"}</b> at <span class="fig">${fmt(pos)}</span>`;
   }
   const pct = dur ? Math.min(100, 100 * pos / dur) : 0;
   $("track-fill").style.width = `${pct}%`;
@@ -498,49 +549,7 @@ function setDeckTitle(text) {
   if (el.textContent !== text) el.textContent = text;
 }
 
-// ── the program clock ──────────────────────────────────────────────
-// A working 12-hour clock, on air or off. On air, the rim carries the
-// episode playing, from where it started to where it ends: solid up to the
-// hand, grey after, red for news. Up Next is not drawn — the DJ tops it up
-// and Refresh all re-rolls it, so it is a glimpse, not a schedule. Wake
-// alarms and a sleep timer, moments the listener set, are pins on the rim.
-// The face is built once; the arc repaints with the poll, the hands every
-// second.
-const DIAL = { C: 170, R: 150 };
-const dialPt = (a, r) => [DIAL.C + r * Math.sin(a), DIAL.C - r * Math.cos(a)];
-const clockAngle = (d) => ((d.getHours() % 12) * 60 + d.getMinutes() + d.getSeconds() / 60) / 720 * 2 * Math.PI;
-function dialArc(a0, a1, r) {
-  const [x0, y0] = dialPt(a0, r), [x1, y1] = dialPt(a1, r);
-  return `M${x0.toFixed(1)} ${y0.toFixed(1)}A${r} ${r} 0 ${a1 - a0 > Math.PI ? 1 : 0} 1 ${x1.toFixed(1)} ${y1.toFixed(1)}`;
-}
-(function buildDial() {
-  const { C } = DIAL;
-  const ticks = Array.from({ length: 60 }, (_, i) => {
-    const a = i / 60 * 2 * Math.PI, hr = i % 5 === 0;
-    const [x0, y0] = dialPt(a, hr ? 112 : 118), [x1, y1] = dialPt(a, 125);
-    return `<line class="tick${hr ? " hr" : ""}" x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}"/>`;
-  }).join("");
-  const nums = [12, 3, 6, 9].map((h, i) => {
-    const [x, y] = dialPt(i * Math.PI / 2, 96);
-    return `<text class="num" x="${x}" y="${y}">${h}</text>`;
-  }).join("");
-  $("dial").innerHTML = `<svg viewBox="0 0 340 340" role="img" aria-labelledby="dial-label">
-    <title id="dial-label">Clock</title>
-    <circle class="face" cx="${C}" cy="${C}" r="132"/>${ticks}${nums}<g id="dial-arcs"></g><g id="dial-pins"></g>
-    <line class="hand h" id="hand-h" x1="${C}" y1="${C + 12}" x2="${C}" y2="${C - 62}"/>
-    <line class="hand m" id="hand-m" x1="${C}" y1="${C + 14}" x2="${C}" y2="${C - 100}"/>
-    <line class="hand s" id="hand-s" x1="${C}" y1="${C + 22}" x2="${C}" y2="${C - 114}"/>
-    <circle class="hub" cx="${C}" cy="${C}" r="5"/><circle class="hub-in" cx="${C}" cy="${C}" r="1.6"/></svg>`;
-})();
-function tickDial() {
-  const d = new Date(), { C } = DIAL;
-  const sec = d.getSeconds();
-  const min = d.getMinutes() + sec / 60;
-  const hr = (d.getHours() % 12) + min / 60;
-  $("hand-h").setAttribute("transform", `rotate(${hr * 30} ${C} ${C})`);
-  $("hand-m").setAttribute("transform", `rotate(${min * 6} ${C} ${C})`);
-  $("hand-s").setAttribute("transform", `rotate(${sec * 6} ${C} ${C})`);
-}
+// ── programme schedule & timeline bar ─────────────────────────────
 // The running order as wall-clock starts: the playing episode's end, then
 // each episode in turn. Null when off air — nothing is scheduled to start.
 function schedule(s) {
@@ -555,39 +564,43 @@ function schedule(s) {
   });
   return { started: now - livePos() * 1000, ends: now + (np.duration - livePos()) * 1000, slots, until: t };
 }
-function renderDial(s) {
-  const { R } = DIAL;
-  const plan = schedule(s);
-  const now = new Date();
-  // Angles run from the hand by elapsed time, never by clock position, and
-  // the arc never laps itself: an episode longer than the face is clipped.
-  const a0 = clockAngle(now);
-  const ahead = (t) => a0 + (t - now) / 43200000 * 2 * Math.PI;
-  let arcs = "";
-  if (plan) {
-    const np = s.now_playing, news = np.is_news ? " news" : "";
-    const end = Math.min(ahead(plan.ends), a0 + 2 * Math.PI - 0.1);
-    const start = Math.max(ahead(plan.started), end - 2 * Math.PI + 0.1);
-    const tip = `<title>${esc(`${np.show}: started ${hm(new Date(plan.started))}, ends ${hm(new Date(plan.ends))}`)}</title>`;
-    arcs = `<path class="seg done${news}" d="${dialArc(start, a0, R)}">${tip}</path>` +
-      `<path class="seg left" d="${dialArc(a0, end, R)}">${tip}</path>`;
-  }
-  $("dial-arcs").innerHTML = arcs;
-  // pins on the rim: each distinct wake time, and when a sleep timer ends
-  const pins = [...new Set(s.schedules.filter((a) => a.enabled).map((a) => a.time))]
-    .map((t) => { const [h, m] = t.split(":").map(Number); return { a: (h % 12 * 60 + m) / 720 * 2 * Math.PI, label: "Wake" }; });
-  if (s.sleep && s.sleep.remaining != null) pins.push({ a: clockAngle(new Date(Date.now() + s.sleep.remaining * 1000)), label: "Sleep", cls: " sleep" });
-  $("dial-pins").innerHTML = pins.map(({ a, label, cls }) => {
-    const [x, y] = dialPt(a, 166), [lx, ly] = dialPt(a, 186);
-    return `<circle class="pin" cx="${x}" cy="${y}" r="3.5"/><text class="pinl${cls || ""}" x="${lx}" y="${ly}">${label}</text>`;
-  }).join("");
+
+function renderTimeline(s, plan) {
+  const tl = $("timeline");
   const np = s.now_playing;
-  $("dial-label").textContent = `${hm(now)}` + (plan
-    ? `. ${np.show} until ${hm(new Date(plan.ends))}, Up next until ${hm(new Date(plan.until))}.`
-    : ". Off air.");
+  if (!plan || !np) {
+    tl.hidden = true;
+    tl.innerHTML = "";
+    return;
+  }
+  const remain = Math.max(60, np.duration - livePos());
+  const blocks = [{
+    cls: "tblock live",
+    weight: Math.max(12, Math.min(120, Math.round(remain / 60))),
+    time: hm(new Date(plan.started)),
+    show: np.show,
+    tip: `${np.show}: ${np.title} (${fmtMins(remain)} left)`,
+  }];
+  for (const slot of plan.slots) {
+    const e = slot.e;
+    const dur = e.duration || 1800;
+    const at = hm(new Date(slot.at));
+    blocks.push({
+      cls: "tblock" + (e.is_news ? " news" : e.kind === "series" ? " book" : ""),
+      weight: Math.max(12, Math.min(120, Math.round(dur / 60))),
+      time: at,
+      show: e.show,
+      tip: `${at} ${e.show}: ${e.title}${e.duration ? ` (${fmtMins(e.duration)})` : ""}`,
+    });
+  }
+  tl.hidden = false;
+  tl.innerHTML = blocks.map((b) =>
+    `<div class="${b.cls}" style="flex-grow:${b.weight}" title="${esc(b.tip)}">` +
+    `<span class="tblock-time">${esc(b.time)}</span>` +
+    `<span class="tblock-show">${esc(b.show)}</span>` +
+    `</div>`
+  ).join("");
 }
-tickDial();
-setInterval(tickDial, 1000);
 
 // ── render ─────────────────────────────────────────────────────────
 // A thumbtack, drawn: the only monochrome pushpin in Unicode (U+1F588) has
@@ -657,6 +670,8 @@ function renderPage(raw) {
 
   // the deck: static display, no crawl
   const art = $("np-art");
+  const artFallback = $("np-art-fallback");
+  $("deck").classList.toggle("idle", !np);
   document.querySelector(".now").classList.toggle("idle", !np);
   if (np) {
     if (np.image_url && lastArtUrl !== np.image_url) {
@@ -664,11 +679,24 @@ function renderPage(raw) {
       art.src = np.image_url;
     }
     art.hidden = !np.image_url;
+    artFallback.hidden = !!np.image_url;
+    if (!np.image_url) {
+      const mono = (np.show || "TR").trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
+      artFallback.textContent = mono || "TR";
+    }
     const npDate = pubDate(np.published_at);
+    const statusBadge = device.on
+      ? '<span class="np-status device">This device</span>'
+      : playing ? '<span class="np-status live">On air</span>'
+      : paused ? '<span class="np-status">Paused</span>'
+      : '<span class="np-status">Stopped</span>';
     // rewritten only on change: the 5s poll would otherwise replace the
     // link under a finger or a keyboard focus
-    const label = `<span class="np-show">${showLink(np.feed_id, np.show, np.kind)}</span>` +
-      (npDate ? `<span class="np-date">${np.is_news ? '<span class="pri">News</span>, ' : ""}${npDate}</span>` : "");
+    const label = statusBadge +
+      `<span class="np-show">${showLink(np.feed_id, np.show, np.kind)}</span>` +
+      (np.is_news ? '<span class="np-sep" aria-hidden="true">&middot;</span><span class="pri">News</span>' : "") +
+      (np.kind === "series" ? '<span class="np-sep" aria-hidden="true">&middot;</span><span class="np-kind">Book</span>' : "") +
+      (npDate ? `<span class="np-sep" aria-hidden="true">&middot;</span><span class="np-date">${npDate}</span>` : "");
     if ($("np-label").innerHTML !== label) $("np-label").innerHTML = label;
     setDeckTitle(np.title);
     setDeckDescription(np);
@@ -684,9 +712,11 @@ function renderPage(raw) {
   } else {
     npAnchor = null;
     art.hidden = true;
+    artFallback.hidden = false;
+    artFallback.innerHTML = '<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8"/></svg>';
     lastArtUrl = "";
     setDeckDescription(null);
-    $("np-label").innerHTML = '<span class="np-show">Off air</span>' +
+    $("np-label").innerHTML = '<span class="np-status">Off air</span>' +
       (s.next_start ? `<span class="np-date">Next on air ${esc(s.next_start)}</span>` : "");
     setDeckTitle(s.dj_state === "playing" ? "Tuning in" : "Press Play to go on air");
     $("np-meta").textContent = "";
@@ -698,9 +728,6 @@ function renderPage(raw) {
     $("t-pos").textContent = "0:00";
     $("t-dur").textContent = "0:00";
   }
-
-  // after the anchor above: the dial reads the interpolated position
-  renderDial(s);
 
   // Nothing on air leaves these nothing to act on. Off air stays live while
   // the speaker is doing anything at all: it stops it whatever we believe.
@@ -754,8 +781,11 @@ function renderPage(raw) {
   // and would tear the row out from under the pointer, the same reason the
   // volume slider skips its own repaint while volDrag is set.
   const plan = schedule(s);
-  $("until").innerHTML = plan && s.up_next.length ? `Until <span class="fig">${hm(new Date(plan.until))}</span>` : "";
+  $("until").innerHTML = plan && s.up_next.length
+    ? `<span class="fig">${s.up_next.length} queued</span> &middot; Until <span class="fig">${hm(new Date(plan.until))}</span>`
+    : s.up_next.length ? `<span class="fig">${s.up_next.length} queued</span>` : "";
   if (!dragState) {
+    renderTimeline(s, plan);
     $("departures").innerHTML = s.up_next.map((e, i) => {
       const at = plan ? hm(new Date(plan.slots[i].at)) : "";
       const when = pubDate(e.published_at);

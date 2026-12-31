@@ -1,19 +1,16 @@
 # Fonts
 
-Committed rather than linked, so the app looks right on a LAN with no route
-to the internet — the same reason the rest of the appliance holds no CDN
-references.
+Committed rather than linked so the app renders identically on a LAN without
+internet access.
 
-Both are the **latin subset** of the Google Fonts release, unmodified, under
-the SIL Open Font License 1.1, which permits redistribution alongside this
-software. Each is a variable font serving the weight range named in its
-`@font-face` rule.
+`publicsans-normal-var.woff2` is the variable upright face (`wght` 100–900)
+from the official USWDS Public Sans v2.001 release, converted from
+`fonts/variable/PublicSans[wght].ttf` to WOFF2 with all OpenType features
+preserved under the SIL Open Font License 1.1.
 
 | File | Family | Role | Upstream |
 |---|---|---|---|
-| `radiocanadabig-normal-var.woff2` | Radio Canada Big | every word on the page | github.com/googlefonts/radiocanadadisplay |
-| `radiocanada-normal-var.woff2` | Radio Canada | times, durations, counts | github.com/cbcrc/radiocanadafonts |
+| `publicsans-normal-var.woff2` | Public Sans | UI copy and tabular figures (`tnum`) | github.com/uswds/public-sans |
 
-Radio Canada's figures are tabular by default, so a column of start times
-lines up. Radio Canada Big's `tnum` also widens the space and the colon,
-which is why figures take the sibling face instead of the feature.
+Time columns, durations, counts, and programme timeline blocks apply
+`font-variant-numeric: tabular-nums` so numbers align vertically.

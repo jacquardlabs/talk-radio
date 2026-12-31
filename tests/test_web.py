@@ -32,7 +32,10 @@ def test_dashboard_loads_without_sonos(no_sonos_client) -> None:
     resp = c.get("/")
     assert resp.status_code == 200
     assert b"Sonos Talk Radio" in resp.data
-    assert b'id="dial"' in resp.data
+    assert b'id="timeline"' in resp.data
+    assert b'id="dial"' not in resp.data
+    assert b"function renderTimeline(" in resp.data
+    assert b'font-family: "Public Sans"' in resp.data
 
 
 def test_pwa_manifest_served(no_sonos_client) -> None:

@@ -4,26 +4,27 @@
 
 {% block style %}
 /* ── settings: deciding what stays ─────────────────────────────────── */
-.review-head { margin: 36px 0 16px; }
-.review-head h1 { font-size: 34px; font-weight: 600; letter-spacing: -.02em; }
+.review-head { margin: 28px 0 14px; }
+.review-head h1 { font-size: 26px; font-weight: 700; letter-spacing: -.02em; }
 .seg { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-.seg .n { font-family: var(--figures); font-weight: 400; }
-.review-note { color: var(--slate); margin-bottom: 14px; }
-.review-filters { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
-.review-filters select { flex: 0 1 320px; min-width: 0; }
+.seg .n { font-family: var(--figures); font-variant-numeric: tabular-nums; font-weight: 400; }
+.review-note { color: var(--slate); font-size: 14px; margin-bottom: 14px; max-width: 72ch; }
+.review-filters { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+.review-filters select { flex: 0 1 300px; min-width: 0; }
 .review-filters input { flex: 1 1 240px; min-width: 0; }
 .ep-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
-.ep-row .qmain .qdesc { margin: 6px 0 0; }
+.ep-row .qmain .qdesc { margin: 6px 0 0; font-size: 14px; }
 #review-pick { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .bulk .tab:first-of-type { margin-right: auto; }
-.show-row { display: grid; grid-template-columns: 1fr auto; gap: 2px 16px; align-items: center; padding: 12px 0; border-top: 1px solid var(--hair); }
-.show-row .name { font-size: 16px; font-weight: 500; }
-.show-row .counts { grid-column: 1 / -1; color: var(--slate); font-size: 14px; font-family: var(--figures); }
-.show-row .share { font-family: var(--figures); color: var(--slate); text-align: right; }
+.show-row { display: grid; grid-template-columns: 1fr auto; gap: 2px 16px; align-items: center; padding: 13px 0; border-top: 1px solid var(--hair); }
+.show-row .name { font-size: 15px; font-weight: 600; }
+.show-row .counts { grid-column: 1 / -1; color: var(--slate); font-size: 13px; font-family: var(--figures); font-variant-numeric: tabular-nums; }
+.show-row .share { font-family: var(--figures); font-variant-numeric: tabular-nums; font-size: 14px; color: var(--slate); text-align: right; }
 .show-row.flagged .share { color: var(--tally); font-weight: 600; }
 @media (max-width: 760px) {
-  .review-head { margin-top: 22px; }
-  .review-head h1 { font-size: 28px; }
+  .review-head { margin-top: 18px; }
+  .review-head h1 { font-size: 22px; }
+  .review-filters select, .review-filters input { flex: 1 1 100%; width: 100%; }
   .ep-row.sel { grid-template-columns: 22px 1fr; }
   .ep-row.sel .ep-actions { grid-column: 2; justify-content: flex-start; }
 }
