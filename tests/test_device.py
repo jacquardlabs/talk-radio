@@ -516,3 +516,175 @@ def test_usage_counts_one_skip_inside_a_batch(env) -> None:
             if "/device/" in r["action"]]
     assert [(r["action"], r["count"]) for r in rows] == [
         ("POST /device/report/skip", 1)]
+
+
+# ── snapshot & DB-only feeds ──────────────────────────────────────────
+def _raising_client(tmp_path):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    cfg = Config.from_env({"DATA_DIR": str(tmp_path)})
+    db = Database(cfg.db_path)
+    db.init()
+
+    def boom():
+        raise AssertionError("database-only route touched the speaker")
+
+    dj = DJ(db, cfg, boom)
+    app = create_app(db, dj, cfg)
+    app.config["TESTING"] = True
+    return app.test_client(), db, dj
+
+
+def test_snapshot_off_air_lists_news_saved_places_and_series_without_sonos(
+        tmp_path) -> None:
+    from db import EpisodeSeed
+    c, db, _ = _raising_client(tmp_path)
+    show = make_feed(db, "showa", 3)
+    eps = db.episodes_for_feed(show)
+    saved1, saved2, heard = eps[2]["id"], eps[1]["id"], eps[0]["id"]
+    db.set_up_next([saved1, saved2])
+    db.set_resume(saved1, 420, "2026-09-08T10:00:00Z")
+    db.mark_played(heard, "2026-09-08T09:00:00Z")
+    db.set_resume(heard, 120, "2026-09-08T10:05:00Z")
+
+    news_fid = make_feed(db, "news", 1, is_news=True)
+    news_id = db.episodes_for_feed(news_fid)[0]["id"]
+
+    series = db.add_feed("https://books.example.lan/saga/rss", "Saga", None, False)
+    db.set_feed_kind(series, "series")
+    db.insert_episodes(series, [
+        EpisodeSeed("b2", "Book 2", "https://books.example.lan/saga/2.m4b",
+                    "2026-01-02T00:00:00Z", duration_seconds=72_000,
+                    chapters_json='[[0,"Intro"],[600,"Ch 1"]]',
+                    image_url="https://books.example.lan/saga/2.jpg"),
+        EpisodeSeed("b1", "Book 1", "https://books.example.lan/saga/1.m4b",
+                    "2026-01-01T00:00:00Z", duration_seconds=54_000,
+                    chapters_json='[[0,"Prologue"]]',
+                    image_url="https://books.example.lan/saga/1.jpg"),
+    ])
+    b1 = next(e["id"] for e in db.episodes_for_feed(series) if e["guid"] == "b1")
+    db.set_resume(b1, 3600, "2026-09-08T11:00:00Z")
+
+    resp = c.get("/device/snapshot")
+    assert resp.status_code == 200
+    assert resp.headers.get("ETag")
+    body = resp.get_json()
+    assert body["ok"] is True and body["error"] is None
+    assert body["speakers"] == {"state": "off", "episode_id": None}
+    assert [e["id"] for e in body["up_next"]] == [news_id, saved1, saved2]
+    assert body["up_next"][0]["is_news"] is True
+    assert body["up_next"][1]["is_news"] is False
+    assert body["up_next"][1]["audio_url"] == db.get_episode(saved1)["audio_url"]
+    assert body["up_next"][1]["place"] == 420
+    assert body["up_next"][1]["place_at"] == "2026-09-08T10:00:00Z"
+
+    in_prog = {e["id"]: e for e in body["in_progress"]}
+    assert set(in_prog) == {saved1, heard, b1}
+    assert in_prog[heard]["status"] == "played" and in_prog[heard]["place"] == 120
+    assert in_prog[b1]["place"] == 3600
+
+    assert len(body["series"]) == 1
+    s = body["series"][0]
+    assert s["feed_id"] == series and s["title"] == "Saga"
+    assert [b["title"] for b in s["books"]] == ["Book 1", "Book 2"]
+    assert s["books"][0]["chapters"] == [[0, "Prologue"]]
+    assert s["books"][0]["image"] == "https://books.example.lan/saga/1.jpg"
+    assert s["books"][0]["duration"] == 54_000
+    assert s["books"][0]["audio_url"] == "https://books.example.lan/saga/1.m4b"
+    assert s["books"][0]["kind"] == "series"
+
+
+def test_snapshot_etag_answers_304_until_state_changes(tmp_path) -> None:
+    c, db, _ = _raising_client(tmp_path)
+    fid = make_feed(db, "showa", 1)
+    ep = db.episodes_for_feed(fid)[0]["id"]
+    db.set_up_next([ep])
+
+    r1 = c.get("/device/snapshot")
+    assert r1.status_code == 200
+    etag1 = r1.headers["ETag"]
+    assert etag1.startswith('"') and etag1.endswith('"')
+
+    r2 = c.get("/device/snapshot", headers={"If-None-Match": etag1})
+    assert r2.status_code == 304 and r2.data == b""
+
+    db.set_resume(ep, 612, "2026-09-08T12:00:00Z")
+    r3 = c.get("/device/snapshot", headers={"If-None-Match": etag1})
+    assert r3.status_code == 200
+    assert r3.headers["ETag"] != etag1
+    assert r3.get_json()["up_next"][0]["place"] == 612
+
+
+def test_snapshot_reports_book_on_air_paused_and_held_outside_up_next(env) -> None:
+    c, db, dj, player = env
+    make_feed(db, "showa", 3)
+    dj.start()
+    dj.stop_off_air()
+    saved = db.up_next_order()
+    series = make_feed(db, "saga", 2, duration=72_000, kind="series")
+    book = db.episodes_for_feed(series)[-1]["id"]
+    db.set_resume(book, 3600)
+
+    assert dj.play_episode(book, "now") is None
+    body = c.get("/device/snapshot").get_json()
+    assert body["speakers"] == {"state": "playing", "episode_id": book}
+    assert book not in [e["id"] for e in body["up_next"]]
+    assert [e["id"] for e in body["up_next"]] == saved
+
+    dj.pause()
+    body = c.get("/device/snapshot").get_json()
+    assert body["speakers"] == {"state": "paused", "episode_id": book}
+
+    player.reboot()
+    dj.tick()
+    body = c.get("/device/snapshot").get_json()
+    assert body["speakers"] == {"state": "off", "episode_id": book}
+    assert book not in [e["id"] for e in body["up_next"]]
+
+
+def test_snapshot_reflects_browser_place_and_paused_speaker_place(env) -> None:
+    c, db, dj, player = env
+    # Browser place off air appears in snapshot.
+    make_feed(db, "showa", 3)
+    dj.start()
+    dj.stop_off_air()
+    head = db.up_next_order()[0]
+    dj.report_from_device(head, 612, "progress")
+    snap = c.get("/device/snapshot").get_json()
+    assert snap["up_next"][0]["id"] == head and snap["up_next"][0]["place"] == 612
+
+    # Paused speakers report paused state and banked place_at without polling Sonos.
+    dj.start()
+    player.listen(900)
+    dj.tick()
+    dj.pause()
+    on_air = current_episode(db, player)
+    banked_at = db.get_episode(on_air["id"])["resume_at"]
+    dj.get_player = lambda: (_ for _ in ()).throw(AssertionError("touched speaker"))
+    snap2 = c.get("/device/snapshot").get_json()
+    assert snap2["speakers"] == {"state": "paused", "episode_id": on_air["id"]}
+    in_prog = {e["id"]: e for e in snap2["in_progress"]}
+    assert in_prog[on_air["id"]]["place"] == 900
+    assert in_prog[on_air["id"]]["place_at"] == banked_at
+
+
+def test_api_feeds_is_db_only_and_matches_api_status_stations(env, tmp_path) -> None:
+    c, db, dj, _ = env
+    s1 = make_feed(db, "showa", 2)
+    s2 = make_feed(db, "saga", 2, kind="series")
+    s3 = make_feed(db, "news", 1, is_news=True)
+    db.toggle_feed(s1)  # disabled stations are included too
+
+    from_feeds = c.get("/api/feeds").get_json()
+    from_status = c.get("/api/status").get_json()
+    assert set(from_feeds) == {"stations"}
+    assert from_feeds["stations"] == from_status["stations"]
+    assert {s["id"]: s["kind"] for s in from_feeds["stations"]} == {
+        s1: "station", s2: "series", s3: "station",
+    }
+
+    # And /api/feeds never touches the speaker.
+    c2, db2, _ = _raising_client(tmp_path / "dbonly")
+    make_feed(db2, "showa", 1)
+    r = c2.get("/api/feeds")
+    assert r.status_code == 200 and len(r.get_json()["stations"]) == 1
+

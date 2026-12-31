@@ -897,3 +897,16 @@ def test_review_mark_heard_keeps_a_books_place_and_clears_an_episodes(db: Databa
     assert brow["status"] == "played" and brow["review"] == "never"
     assert brow["resume_seconds"] == 7200 and brow["resume_at"] == "2026-12-30T10:00:00Z"
 
+
+def test_init_adds_partial_resume_index_idempotently(db: Database) -> None:
+    with db._conn() as c:
+        c.execute("DROP INDEX IF EXISTS idx_episodes_resume")
+    db.init()
+    db.init()
+    with db._conn() as c:
+        idx = c.execute(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_episodes_resume'"
+        ).fetchone()
+    assert idx is not None and "WHERE resume_seconds IS NOT NULL" in idx["sql"]
+
+

@@ -3,9 +3,12 @@ player ("Play on this device")."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
+import json
 
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, Response, g, jsonify, request
 
+import feeds as feeds_mod
 from config import Config
 from db import Database
 from dj import DJ
@@ -77,11 +80,83 @@ def _validate_report(entry) -> tuple[tuple[int, int, str, datetime | None, int |
     return (episode_id, position, event, parsed_at, duration), None
 
 
+def episode_json(e, feed_title: str, kind: str, is_news: bool = False) -> dict:
+    """Single Episode serializer shared by every API route."""
+    return {
+        "id": e["id"],
+        "feed_id": e["feed_id"],
+        "show": feed_title,
+        "title": e["title"],
+        "kind": kind,
+        "is_news": bool(is_news),
+        "status": e["status"],
+        "published_at": e["published_at"],
+        "duration": e["duration_seconds"],
+        "description": e["description"],
+        "image": e["image_url"],
+        "chapters": json.loads(e["chapters_json"]) if e["chapters_json"] else None,
+        "pinned": bool(e["pinned"]),
+        "story": feeds_mod.story_key(e["title"]),
+        "failures": e["failure_count"],
+        "audio_url": e["audio_url"],
+        "place": e["resume_seconds"],
+        "place_at": e["resume_at"],
+    }
+
+
+def _etag_matches(header: str | None, etag: str) -> bool:
+    if not header:
+        return False
+    return any(tag.strip() in (etag, "*") for tag in header.split(","))
+
+
 def create_blueprint(db: Database, dj: DJ, cfg: Config) -> Blueprint:
     bp = Blueprint("device", __name__)
 
     def result(error: str | None = None):
         return jsonify({"ok": error is None, "error": error})
+
+    @bp.get("/device/snapshot")
+    def device_snapshot():
+        """Everything a Device shows, read from the database alone, with a
+        strong ETag and 304 on If-None-Match."""
+        speakers, up_next, in_progress, series, feeds_by_id = dj.snapshot_rows()
+
+        def serialize(ep) -> dict:
+            f = feeds_by_id.get(ep["feed_id"])
+            return episode_json(
+                ep, f["title"] if f else "",
+                f["kind"] if f else "station",
+                bool(f["is_news"]) if f else False,
+            )
+
+        payload = {
+            "ok": True,
+            "error": None,
+            "speakers": speakers,
+            "up_next": [serialize(ep) for ep in up_next],
+            "in_progress": [
+                episode_json(ep, ep["feed_title"], ep["feed_kind"], bool(ep["feed_is_news"]))
+                for ep in in_progress
+            ],
+            "series": [
+                {
+                    "feed_id": f["id"],
+                    "title": f["title"],
+                    "books": [
+                        episode_json(b, f["title"], f["kind"], bool(f["is_news"]))
+                        for b in books
+                    ],
+                }
+                for f, books in series
+            ],
+        }
+        raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        etag = f'"{hashlib.sha256(raw).hexdigest()}"'
+        if _etag_matches(request.headers.get("If-None-Match"), etag):
+            return Response(status=304, headers={"ETag": etag})
+        return Response(raw, status=200, mimetype="application/json",
+                        headers={"ETag": etag})
 
     @bp.post("/device/report")
     def device_report():

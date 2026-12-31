@@ -94,23 +94,7 @@ def usage_key(method: str, rule: str, view_args: dict) -> str:
     return f"{method} {rule}"
 
 
-def _episode_json(e, feed_title: str, kind: str) -> dict:
-    return {"id": e["id"], "title": e["title"], "published_at": e["published_at"],
-            "status": e["status"], "show": feed_title, "feed_id": e["feed_id"],
-            # the station's kind: 'series' makes this episode a Book
-            "kind": kind,
-            "chapters": json.loads(e["chapters_json"]) if e["chapters_json"] else None,
-            "image": e["image_url"],
-            "pinned": bool(e["pinned"]),
-            # Non-null means the title carries a part marker, so the client
-            # knows to offer "Queue story" without having to reimplement the
-            # parsing in JavaScript. story_key, matching what the action
-            # actually groups on.
-            "story": feeds_mod.story_key(e["title"]),
-            "failures": e["failure_count"],
-            "duration": e["duration_seconds"],
-            "description": e["description"],
-            "place": e["resume_seconds"]}
+from device import episode_json as _episode_json
 
 
 def _review_show_json(row) -> dict:
@@ -269,6 +253,12 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
     @app.get("/api/status")
     def api_status():
         return jsonify(dj.status())
+
+    @app.get("/api/feeds")
+    def api_feeds():
+        """Database-only Station list, matching the `stations` entry of
+        /api/status without contacting a speaker."""
+        return jsonify({"stations": dj.stations_list()})
 
     @app.get("/api/speakers")
     def api_speakers():
@@ -515,7 +505,7 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         total = db.count_episodes_for_feed(feed_id, q, shelf)
         episodes = db.episodes_for_feed_page(feed_id, page, EPISODES_PAGE_SIZE, q, shelf)
         return jsonify({
-            "episodes": [_episode_json(e, feed["title"], feed["kind"])
+            "episodes": [_episode_json(e, feed["title"], feed["kind"], bool(feed["is_news"]))
                          for e in episodes],
             "page": page, "page_size": EPISODES_PAGE_SIZE, "total": total,
         })
@@ -530,7 +520,8 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         total = db.count_search_episodes(q)
         episodes = db.search_episodes(q, page, EPISODES_PAGE_SIZE)
         return jsonify({
-            "episodes": [_episode_json(e, e["feed_title"], e["feed_kind"]) for e in episodes],
+            "episodes": [_episode_json(e, e["feed_title"], e["feed_kind"], bool(e["feed_is_news"]))
+                         for e in episodes],
             "page": page, "page_size": EPISODES_PAGE_SIZE, "total": total,
         })
 
@@ -588,7 +579,7 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         page = _page_arg()
         counts = db.review_counts(feed_id, q)
         return jsonify({
-            "episodes": [_episode_json(e, e["feed_title"], e["feed_kind"])
+            "episodes": [_episode_json(e, e["feed_title"], e["feed_kind"], bool(e["feed_is_news"]))
                          for e in db.review_page(view, page, EPISODES_PAGE_SIZE, feed_id, q)],
             "page": page, "page_size": EPISODES_PAGE_SIZE,
             "total": counts[view], "counts": counts,
@@ -680,7 +671,8 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         feed = db.get_feed(episode["feed_id"])
         parts = dj.story_parts(episode)
         return jsonify({"parts": [_episode_json(e, feed["title"] if feed else "",
-                                                feed["kind"] if feed else "station")
+                                                feed["kind"] if feed else "station",
+                                                bool(feed["is_news"]) if feed else False)
                                   for e in parts]})
 
     @app.post("/queue/reorder")

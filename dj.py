@@ -2252,10 +2252,69 @@ class DJ:
                     self.db.set_last_fired(schedule["id"], now.date().isoformat())
 
     # ── status for the dashboard poll ─────────────────────────────────
-    def status(self) -> dict:
-        now = datetime.now().astimezone()
+    def stations_list(self) -> list[dict]:
+        """Every Station and Series with counts and failure tallies, read from
+        the database alone. Shared by GET /api/feeds and GET /api/status."""
         counts = self.db.counts_by_feed()
         failures = self.db.failure_counts_by_feed()
+        return [
+            {
+                "id": f["id"], "title": f["title"], "url": f["url"],
+                "image_url": f["image_url"],
+                "description": f["description"],
+                "is_news": bool(f["is_news"]), "enabled": bool(f["enabled"]),
+                "kind": f["kind"],
+                "category_id": f["category_id"],
+                "skip_titles": skip_titles_of(f),
+                "counts": {s: counts.get(f["id"], {}).get(s, 0)
+                           for s in ("new", "queued", "played", "skipped", "archived")},
+                "failures": failures.get(f["id"], 0),
+            }
+            for f in self.db.list_feeds()
+        ]
+
+    def snapshot_rows(self) -> tuple[dict, list, list, list, dict]:
+        """Everything GET /device/snapshot shows, read from the database alone
+        under the lock so it never contacts a speaker."""
+        with self._lock:
+            feeds_list = self.db.list_feeds()
+            feeds_by_id = {f["id"]: f for f in feeds_list}
+            dj_state = self.db.kv_get("dj_state")
+            book = self._book_on_air()
+            if dj_state == "playing":
+                state = "paused" if self._is_paused() else "playing"
+                if book is not None:
+                    ep_id: int | None = int(book["id"])
+                else:
+                    raw_rid = self.db.kv_get("resume_episode_id")
+                    if (raw_rid and raw_rid.isdigit()
+                            and self.db.get_episode(int(raw_rid)) is not None):
+                        ep_id = int(raw_rid)
+                    else:
+                        waiting = [ep for ep in self._waiting() if not self._is_book(ep)]
+                        ep_id = int(waiting[0]["id"]) if waiting else None
+            else:
+                state = "off"
+                ep_id = int(book["id"]) if book is not None else None
+            speakers = {"state": state, "episode_id": ep_id}
+            if dj_state != "playing" and book is None:
+                news = self.db.fresh_news()
+                leading = {ep["id"] for ep in news}
+                up_next = news + [
+                    ep for ep in self._waiting()
+                    if ep["id"] not in leading and not self._is_book(ep)
+                ]
+            else:
+                up_next = [ep for ep in self._waiting() if not self._is_book(ep)]
+            in_progress = self.db.episodes_with_place()
+            series = [
+                (f, self.db.books_for_series(f["id"]))
+                for f in feeds_list if f["kind"] == "series"
+            ]
+            return speakers, up_next, in_progress, series, feeds_by_id
+
+    def status(self) -> dict:
+        now = datetime.now().astimezone()
         schedules = self.db.list_schedules()
         data: dict = {
             "dj_state": self.db.kv_get("dj_state") or "stopped",
@@ -2263,21 +2322,7 @@ class DJ:
             "speaker": None,
             "now_playing": None,
             "up_next": [],
-            "stations": [
-                {
-                    "id": f["id"], "title": f["title"], "url": f["url"],
-                    "image_url": f["image_url"],
-                    "description": f["description"],
-                    "is_news": bool(f["is_news"]), "enabled": bool(f["enabled"]),
-                    "kind": f["kind"],
-                    "category_id": f["category_id"],
-                    "skip_titles": skip_titles_of(f),
-                    "counts": {s: counts.get(f["id"], {}).get(s, 0)
-                               for s in ("new", "queued", "played", "skipped", "archived")},
-                    "failures": failures.get(f["id"], 0),
-                }
-                for f in self.db.list_feeds()
-            ],
+            "stations": self.stations_list(),
             "schedules": [
                 {"id": s["id"], "time": s["time"],
                  "days": sorted(parse_days(s["days"])), "enabled": bool(s["enabled"])}
