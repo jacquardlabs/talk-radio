@@ -49,7 +49,7 @@ UI_EVENTS = frozenset({
     "load_narrow", "load_medium", "load_wide",
     # a menu opening, so one opened and left shows up as opens without actions
     "menu_skip", "menu_rooms", "menu_sleep", "menu_vol", "menu_row",
-    "menu_episode", "menu_station", "menu_category",
+    "menu_episode", "menu_station", "menu_category", "menu_chapters",
 })
 # Routes whose verb rides in the body rather than the path, and the field it
 # rides in. Spelled out in the key like a path's own, so the log can tell an

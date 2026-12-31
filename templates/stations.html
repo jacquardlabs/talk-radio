@@ -329,6 +329,29 @@ function setEpMenuOpen(id) {
 // at a glance on any tab and a heard episode is still one tap from playing
 // again. The meta label says the same in words.
 // opts.plain is the status that goes without a label.
+function formatDur(sec) {
+  if (!sec) return "";
+  const mins = Math.round(sec / 60);
+  if (mins < 90) return `${mins} min`;
+  const h = Math.floor(mins / 60), m = mins % 60;
+  return m ? `${h}h ${m}m` : `${h}h`;
+}
+
+function bookChapterMeta(e) {
+  const chs = Array.isArray(e.chapters) && e.chapters.length ? e.chapters : null;
+  if (!chs) return "";
+  if (e.place != null && e.place > 0) {
+    let idx = 0;
+    for (let i = 0; i < chs.length; i++) {
+      if (chs[i][0] <= e.place + 0.5) idx = i; else break;
+    }
+    const title = chs[idx][1] || `Chapter ${idx + 1}`;
+    const pct = e.duration ? ` · ${Math.min(100, Math.round(100 * e.place / e.duration))}%` : "";
+    return `<span class="lit">Ch. ${idx + 1}/${chs.length} · ${esc(title)}${pct}</span>`;
+  }
+  return `<span class="fig">${chs.length} chapters</span>`;
+}
+
 function episodeRow(e, opts) {
   opts = opts || {};
   // The one playing is "queued" like the rest of Up next, and read as that.
@@ -338,8 +361,9 @@ function episodeRow(e, opts) {
       : e.status !== opts.plain
         ? `<span class="${STATUS_CLASS[e.status] || ""}">${STATUS_LABEL[e.status] || esc(e.status)}</span>` : "",
     opts.showBadge ? `<span>${showLink(e.feed_id, e.show, e.kind)}</span>` : "",
+    bookChapterMeta(e),
     `<span class="fig">${pubDate(e.published_at)}</span>`,
-    e.duration ? `<span class="fig">${Math.round(e.duration / 60)} min</span>` : "",
+    e.duration ? `<span class="fig">${formatDur(e.duration)}</span>` : "",
     e.failures
       ? `<span class="pri" title="Sonos accepted this episode but no audio came out">` +
         `No sound ${e.failures}&times;</span>` : "",

@@ -1596,5 +1596,35 @@ def test_browser_handoff_uses_take_over_and_to_speakers_for_books(client) -> Non
     assert b"!isPlaying(s)" in _js_function(board_body, b"deviceWatch")
 
 
+def test_status_exposes_book_chapters_and_board_scopes_scrubber(client) -> None:
+    import json
+    c, db, player = client
+    series, _show = _series_and_show(db)
+    book = db.episodes_for_feed(series)[0]["id"]
+    chapters = [[0, "Prologue"], [600, "Chapter 1: Floor One"], [2400, "Chapter 2: The Safe Room"]]
+    with db._conn() as conn:
+        conn.execute(
+            "UPDATE episodes SET chapters_json = ?, duration_seconds = ? WHERE id = ?",
+            (json.dumps(chapters), 7200, book),
+        )
+
+    assert c.post(f"/episodes/{book}/play_now").get_json()["ok"] is True
+    player.position = 900
+
+    st = c.get("/api/status").get_json()
+    assert st["now_playing"]["chapters"] == chapters
+    assert st["now_playing"]["position"] == 900
+
+    board_body = c.get("/").data
+    assert b'id="ch-bar"' in board_body
+    assert b'id="book-prog"' in board_body
+    assert b"function chapterState(np, pos)" in board_body
+    assert b"ch.start + seekFrac * ch.dur" in board_body
+
+    books_body = c.get("/books").data
+    assert b"function bookChapterMeta(e)" in books_body
+
+
+
 
 

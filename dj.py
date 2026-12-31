@@ -2591,10 +2591,12 @@ class DJ:
                     "feed_id": ep["feed_id"],
                     "is_news": bool(feed and feed["is_news"]),
                     "kind": feed["kind"] if feed else "station",
-                    "image_url": feed["image_url"] if feed else None,
+                    "image_url": ep["image_url"] or (feed["image_url"] if feed else None),
                     "published_at": ep["published_at"],
                     "pinned": bool(ep["pinned"]),
                     "duration": ep["duration_seconds"],
+                    "chapters": (json.loads(ep["chapters_json"])
+                                 if ep["chapters_json"] else None),
                     # where a listen elsewhere left off: what a browser
                     # playing Up Next off air starts from
                     "resume": ep["resume_seconds"],
