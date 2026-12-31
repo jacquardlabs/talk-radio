@@ -1,6 +1,7 @@
 {% extends "base.html" %}
+{% set books_page = (page_kind == 'series') %}
 
-{% block title %}Stations — Sonos Talk Radio{% endblock %}
+{% block title %}{{ 'Books' if books_page else 'Stations' }} — Sonos Talk Radio{% endblock %}
 
 {% block style %}
 /* ── stations: the library ─────────────────────────────────────────── */
@@ -147,47 +148,48 @@ button.sheet-more { display: none; }
 
 {% block content %}
 <div class="lib">
-  <h1>Stations</h1>
-  <input type="search" id="global-search-input" placeholder="Search stations and episodes"
-         aria-label="Search stations and episodes">
+  <h1>{{ 'Books' if books_page else 'Stations' }}</h1>
+  <input type="search" id="global-search-input"
+         placeholder="{{ 'Search books and series' if books_page else 'Search stations and episodes' }}"
+         aria-label="{{ 'Search books and series' if books_page else 'Search stations and episodes' }}">
   <button type="button" class="tab" id="btn-manage" aria-expanded="false"
-          aria-controls="manage-block"><svg class="i sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add station</button>
+          aria-controls="manage-block"><svg class="i sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>{{ 'Add series' if books_page else 'Add station' }}</button>
 </div>
 <div class="lib-row">
   <p class="lib-sum" id="stn-summary"></p>
   <button type="button" class="bc-toggle" id="off-toggle" role="switch" aria-checked="false" hidden>
     <span class="sw" id="off-switch"><span class="knob"></span></span>Turned off <span class="n" id="off-count"></span>
   </button>
-  <span class="end"><button type="button" class="tab small" id="btn-select" aria-pressed="false">Select</button></span>
+  <span class="end"{% if books_page %} hidden{% endif %}><button type="button" class="tab small" id="btn-select" aria-pressed="false">Select</button></span>
 </div>
 
 <!-- Library admin, monthly at most: adding stations and categories. -->
 <div id="manage-block" hidden>
 <section>
-<h2>Add a station</h2>
-<div class="seg">
+<h2>{{ 'Add a series' if books_page else 'Add a station' }}</h2>
+<div class="seg"{% if books_page %} hidden{% endif %}>
   <button type="button" class="tab small live" id="mode-search" data-add-mode="search">Search</button>
   <button type="button" class="tab small" id="mode-url" data-add-mode="url">Paste a link</button>
 </div>
-<div id="podcast-search-block">
+<div id="podcast-search-block"{% if books_page %} hidden{% endif %}>
   <input type="search" id="podcast-search-input" placeholder="Podcast name" aria-label="Podcast name" style="width:100%">
   <div class="svc" id="podcast-search-results"></div>
 </div>
 <!-- A pasted link is the one case with nothing to tap, so it keeps the form. -->
-<form class="inline" id="add-feed" hidden>
-  <input type="url" id="feed-url" placeholder="Feed URL, or an Apple Podcasts link" aria-label="Feed URL" required>
-  <label class="chk"><input type="checkbox" id="feed-news"> News</label>
+<form class="inline" id="add-feed"{% if not books_page %} hidden{% endif %}>
+  <input type="url" id="feed-url" placeholder="{{ 'Audiobook RSS feed URL' if books_page else 'Feed URL, or an Apple Podcasts link' }}" aria-label="Feed URL" required>
+  <label class="chk"{% if books_page %} hidden{% endif %}><input type="checkbox" id="feed-news"> News</label>
   <select id="feed-include" aria-label="Which episodes join rotation">
-    <option value="latest" selected>Latest episode</option>
+    <option value="latest"{% if not books_page %} selected{% endif %}>Latest episode</option>
     <option value="new_only">New episodes only</option>
     <option value="last_n">Last few episodes</option>
-    <option value="all">Every episode</option>
+    <option value="all"{% if books_page %} selected{% endif %}>Every episode</option>
   </select>
   <input type="number" id="feed-count" min="1" value="5" style="display:none;width:90px" aria-label="How many">
-  <button type="submit" class="tab live">Add station</button>
+  <button type="submit" class="tab live">{{ 'Add series' if books_page else 'Add station' }}</button>
 </form>
 </section>
-<section>
+<section{% if books_page %} hidden{% endif %}>
 <h2>Add a category</h2>
 <form class="inline" id="add-category">
   <input type="text" id="category-name" placeholder="New category name" aria-label="New category name" required>
@@ -217,6 +219,7 @@ button.sheet-more { display: none; }
 {% block script %}
 <script>
 "use strict";
+const BOOKS_PAGE = {{ books_page|tojson }};
 let expandedFeedId = null;
 let stationFilter = "";
 let lastStationsSig = "";
@@ -334,7 +337,7 @@ function episodeRow(e, opts) {
     onAir ? '<span class="pri">On air</span>'
       : e.status !== opts.plain
         ? `<span class="${STATUS_CLASS[e.status] || ""}">${STATUS_LABEL[e.status] || esc(e.status)}</span>` : "",
-    opts.showBadge ? `<span>${showLink(e.feed_id, e.show)}</span>` : "",
+    opts.showBadge ? `<span>${showLink(e.feed_id, e.show, e.kind)}</span>` : "",
     `<span class="fig">${pubDate(e.published_at)}</span>`,
     e.duration ? `<span class="fig">${Math.round(e.duration / 60)} min</span>` : "",
     e.failures
@@ -405,6 +408,7 @@ function setSettingsOpen(id) {
 
 function settingsMenu(f, categories) {
   const open = openSettingsId === String(f.id);
+  const series = f.kind === "series";
   const categoryOptions = `<option value=""${f.category_id == null ? " selected" : ""}>Uncategorized</option>` +
     categories.map((cat) =>
       `<option value="${cat.id}"${f.category_id === cat.id ? " selected" : ""}>${esc(cat.name)}</option>`
@@ -413,28 +417,28 @@ function settingsMenu(f, categories) {
     `<button type="button" class="tab small sheet-close" data-setmenu="${f.id}" ` +
     `aria-haspopup="true" aria-expanded="${open}">Settings</button>` +
     `<div class="flap settings-flap" data-setflap="${f.id}"${open ? "" : " hidden"}>` +
-    `<label class="flap-field"><span>Category</span>` +
-    `<select data-feed-category="${f.id}">${categoryOptions}</select></label>` +
+    (series ? "" : `<label class="flap-field"><span>Category</span>` +
+      `<select data-feed-category="${f.id}">${categoryOptions}</select></label>`) +
     `<label class="flap-field"><span>Skip titles starting with, separated by commas</span>` +
     `<input type="text" data-feed-skip="${f.id}" value="${esc(f.skip_titles.join(", "))}"></label>` +
     // An action, not a setting: it re-sorts what is unplayed, once, the way
     // Add station cut it. Armed, since New episodes only archives the lot.
-    `<div class="flap-field"><span>Re-cut what's in rotation</span><span class="recut">` +
-    `<select data-recut-include="${f.id}" aria-label="Which episodes stay in rotation">` +
-    `<option value="latest">Latest episode</option><option value="last_n">Last few episodes</option>` +
-    `<option value="all">Every episode</option><option value="new_only">New episodes only</option></select>` +
-    `<input type="number" data-recut-count="${f.id}" min="1" value="5" aria-label="How many" hidden>` +
-    `<button type="button" class="tab small" data-recut="${f.id}" data-confirm="1">Re-cut</button></span>` +
-    `<span>The rest of its unplayed episodes are archived. Heard and queued ones stay as they are.</span></div>` +
-    `<button type="button" data-feed="${f.id}/news">` +
-    `${f.is_news ? "Not news" : "Mark as news"} <i>${f.is_news ? "now plays first" : "news plays first"}</i></button>` +
+    (series ? "" : `<div class="flap-field"><span>Re-cut what's in rotation</span><span class="recut">` +
+      `<select data-recut-include="${f.id}" aria-label="Which episodes stay in rotation">` +
+      `<option value="latest">Latest episode</option><option value="last_n">Last few episodes</option>` +
+      `<option value="all">Every episode</option><option value="new_only">New episodes only</option></select>` +
+      `<input type="number" data-recut-count="${f.id}" min="1" value="5" aria-label="How many" hidden>` +
+      `<button type="button" class="tab small" data-recut="${f.id}" data-confirm="1">Re-cut</button></span>` +
+      `<span>The rest of its unplayed episodes are archived. Heard and queued ones stay as they are.</span></div>` +
+      `<button type="button" data-feed="${f.id}/news">` +
+      `${f.is_news ? "Not news" : "Mark as news"} <i>${f.is_news ? "now plays first" : "news plays first"}</i></button>`) +
     `<button type="button" data-feed="${f.id}/kind">` +
     `${f.kind === "series" ? "Not a Series" : "Make a Series"} ` +
     `<i>${f.kind === "series" ? "its Books go back in rotation" : "its Books play only when asked"}</i></button>` +
     `<button type="button" data-feed="${f.id}/toggle">` +
     `${f.enabled ? "Turn off" : "Turn on"} <i>${f.enabled ? "the DJ skips it" : "the DJ can pick it"}</i></button>` +
     `<button type="button" class="danger" data-feed="${f.id}/delete" data-confirm="1">` +
-    `Remove station <i>and its episodes</i></button>` +
+    `Remove ${series ? "series" : "station"} <i>and its ${series ? "books" : "episodes"}</i></button>` +
     `</div></div>`;
 }
 
@@ -482,10 +486,18 @@ function setCatMenuOpen(id) {
     b.setAttribute("aria-expanded", String(b.dataset.catmenu === id));
 }
 
-function groupHeadHTML(cat, rows) {
+function pageFeeds(s) {
+  return s.stations.filter((f) => BOOKS_PAGE ? f.kind === "series" : f.kind !== "series");
+}
+
+function groupHeadHTML(cat, rows, isBooks) {
   const count = rows.length;
   const unplayed = rows.filter((f) => f.enabled)
     .reduce((n, f) => n + f.counts.new + f.counts.queued, 0);
+  if (isBooks) {
+    return `<h2 class="grp-name">Series</h2>` +
+      `<span class="cnt">${count} series, ${unplayed.toLocaleString()} book${unplayed === 1 ? "" : "s"} to hear</span>`;
+  }
   const cnt = `<span class="cnt">${count} station${count === 1 ? "" : "s"}, ${unplayed.toLocaleString()} to hear</span>`;
   if (!cat) return `<h2 class="grp-name">Uncategorized</h2>` + cnt;
   const open = openCatMenuId === String(cat.id);
@@ -508,18 +520,25 @@ function groupHeadHTML(cat, rows) {
 }
 
 function buildGroups(s) {
-  const byCat = new Map();
-  for (const f of s.stations) {
+  const visible = [];
+  for (const f of pageFeeds(s)) {
     if (stationFilter && !f.title.toLowerCase().includes(stationFilter)) continue;
     // A search or an open sheet still reaches a hidden station: it's how one
     // is found again, and a link to one must not close on arrival.
     if (!f.enabled && !showTurnedOff && !stationFilter && f.id !== expandedFeedId) continue;
+    visible.push(f);
+  }
+  if (BOOKS_PAGE) {
+    return visible.length ? [{ key: "books", cat: null, isBooks: true, rows: visible }] : [];
+  }
+  const byCat = new Map();
+  for (const f of visible) {
     const key = f.category_id == null ? "un" : f.category_id;
     if (!byCat.has(key)) byCat.set(key, []);
     byCat.get(key).push(f);
   }
-  const groups = (s.categories || []).map((cat) => ({ key: `c${cat.id}`, cat, rows: byCat.get(cat.id) || [] }));
-  if (byCat.has("un")) groups.push({ key: "un", cat: null, rows: byCat.get("un") });
+  const groups = (s.categories || []).map((cat) => ({ key: `c${cat.id}`, cat, isBooks: false, rows: byCat.get(cat.id) || [] }));
+  if (byCat.has("un")) groups.push({ key: "un", cat: null, isBooks: false, rows: byCat.get("un") });
   // while filtering, drop groups with no matches; otherwise keep empty
   // categories visible so they can be renamed/removed
   return stationFilter ? groups.filter((g) => g.rows.length) : groups;
@@ -542,15 +561,17 @@ function renderStations(s) {
   const groups = buildGroups(s);
   container.innerHTML = groups.map((g) =>
     `<section class="shelf${g.cat && !g.cat.rotation_enabled ? " off" : ""}">` +
-    `<div class="grp-head">${groupHeadHTML(g.cat, g.rows)}</div>` +
+    `<div class="grp-head">${groupHeadHTML(g.cat, g.rows, g.isBooks)}</div>` +
     `<div class="shelf-row">` +
     (g.rows.map(tileHTML).join("") ||
-      `<div class="empty">${g.cat && s.stations.some((f) => f.category_id === g.cat.id)
+      `<div class="empty">${g.cat && pageFeeds(s).some((f) => f.category_id === g.cat.id)
         ? "Every station here is turned off." : "No stations here yet."}</div>`) +
     `</div><div data-sheet-slot></div></section>`
   ).join("") || (stationFilter
-    ? '<div class="empty">No stations match</div>'
-    : '<div class="empty">No stations yet. Add one to get started.</div>');
+    ? `<div class="empty">No ${BOOKS_PAGE ? "books" : "stations"} match</div>`
+    : BOOKS_PAGE
+      ? '<div class="empty">No audiobook series yet. Add an audiobook feed URL to get started.</div>'
+      : '<div class="empty">No stations yet. Add one to get started.</div>');
 
   if (expandedFeedId == null) return;
   const tile = container.querySelector(`[data-tile="${expandedFeedId}"]`);
@@ -668,16 +689,24 @@ function setManaging(on) {
   $("btn-manage").setAttribute("aria-expanded", String(on));
 }
 function renderPage(s) {
+  const feeds = pageFeeds(s);
   const cats = (s.categories || []).length;
-  const off = s.stations.filter((f) => !f.enabled).length;
-  const on = s.stations.length - off;
-  $("stn-summary").textContent =
-    `${on} station${on === 1 ? "" : "s"} in ${cats} categor${cats === 1 ? "y" : "ies"}`;
+  const off = feeds.filter((f) => !f.enabled).length;
+  const on = feeds.length - off;
+  if (BOOKS_PAGE) {
+    const books = feeds.filter((f) => f.enabled)
+      .reduce((n, f) => n + f.counts.new + f.counts.queued, 0);
+    $("stn-summary").textContent =
+      `${on} series, ${books.toLocaleString()} book${books === 1 ? "" : "s"} to hear`;
+  } else {
+    $("stn-summary").textContent =
+      `${on} station${on === 1 ? "" : "s"} in ${cats} categor${cats === 1 ? "y" : "ies"}`;
+  }
   $("off-toggle").hidden = !off;
   $("off-count").textContent = off.toLocaleString();
   $("off-toggle").setAttribute("aria-checked", String(showTurnedOff));
   $("off-switch").classList.toggle("on", showTurnedOff);
-  if (!s.stations.length && !managing) setManaging(true);   // first run: adding is the only job
+  if (!BOOKS_PAGE && !s.stations.length && !managing) setManaging(true);   // first run: adding is the only job
   renderStations(s);
   renderStationBulk(s);
   renderMiniTransport(s);
@@ -1020,7 +1049,7 @@ $("add-feed").addEventListener("submit", async (ev) => {
   });
   if (ok) {
     $("feed-url").value = "";
-    flash("Station added", true);
+    flash(BOOKS_PAGE ? "Series added" : "Station added", true);
   }
 });
 
@@ -1030,12 +1059,18 @@ $("add-category").addEventListener("submit", async (ev) => {
   if (ok) { $("category-name").value = ""; flash("Category added", true); }
 });
 
-setAddMode("search");
+setAddMode(BOOKS_PAGE ? "url" : "search");
 
-// /stations#feed-<id>: a show name tapped anywhere lands on its sheet.
+// /stations#feed-<id> and /books#feed-<id>: a show name tapped anywhere lands on its sheet.
 function openFromHash() {
   const m = location.hash.match(/^#feed-(\d+)$/);
   const id = m ? Number(m[1]) : null;
+  if (id != null && status) {
+    const feed = status.stations.find((f) => f.id === id);
+    if (feed && (feed.kind === "series") !== BOOKS_PAGE) {
+      return void location.replace(`${feed.kind === "series" ? "/books" : "/stations"}#feed-${id}`);
+    }
+  }
   if (id === expandedFeedId) return;
   if (id != null && stationFilter) {
     // a search would hide the tile the sheet opens under

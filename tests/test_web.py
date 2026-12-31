@@ -1543,3 +1543,25 @@ def test_feed_episodes_carries_audio_url_place_place_at_and_is_news(client) -> N
     assert ep["is_news"] is True
 
 
+def test_books_tab_is_separate_from_stations(no_sonos_client) -> None:
+    c, _ = no_sonos_client
+    books = c.get("/books")
+    assert books.status_code == 200
+    assert b"<h1>Books</h1>" in books.data
+    assert b'href="/books" aria-current="page">Books</a>' in books.data
+    assert b"const BOOKS_PAGE = true;" in books.data
+
+    stations = c.get("/stations")
+    assert stations.status_code == 200
+    assert b"<h1>Stations</h1>" in stations.data
+    assert b'href="/books">Books</a>' in stations.data
+    assert b"const BOOKS_PAGE = false;" in stations.data
+    assert b'BOOKS_PAGE ? f.kind === "series" : f.kind !== "series"' in _js_function(
+        stations.data, b"pageFeeds"
+    )
+    assert b'const base = kind === "series" ? "/books" : "/stations";' in _js_function(
+        stations.data, b"showLink"
+    )
+
+
+
