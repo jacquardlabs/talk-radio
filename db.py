@@ -26,6 +26,9 @@ CREATE TABLE IF NOT EXISTS feeds (
     title TEXT NOT NULL DEFAULT '',
     image_url TEXT,
     is_news INTEGER NOT NULL DEFAULT 0,
+    -- 'station' or 'series'. A Series is never news: set_feed_kind and
+    -- set_feed_news each clear the other.
+    kind TEXT NOT NULL DEFAULT 'station',
     enabled INTEGER NOT NULL DEFAULT 1,
     added_at TEXT NOT NULL,
     category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
@@ -104,6 +107,12 @@ CREATE TABLE IF NOT EXISTS episodes (
     -- the phone. Cleared by a listen and by every listener action that puts
     -- the episode back in rotation.
     decided_at TEXT,
+    -- Chapters as the feed gives them: a JSON list of [start seconds, title]
+    -- pairs, titles reduced to plain text at ingest. NULL means none seen,
+    -- never '[]', for the same backfill reason as description.
+    chapters_json TEXT,
+    -- The episode's own artwork, where the feed gives one per item.
+    image_url TEXT,
     UNIQUE (feed_id, guid)
 );
 CREATE INDEX IF NOT EXISTS idx_episodes_feed_status ON episodes (feed_id, status);
@@ -139,7 +148,9 @@ CREATE INDEX IF NOT EXISTS idx_usage_events_at ON usage_events (at);
 # News is never waiting on a decision: it plays first until dropped, so keeping
 # a stale headline would put it on air, and skipping it says nothing about a
 # show. Nor is a turned-off show: there's nothing left to decide about it.
-_DECIDABLE = "f.is_news=0 AND f.enabled=1"
+# Nor a Series: its Books play only when asked for.
+_NOT_SERIES = "f.kind<>'series'"
+_DECIDABLE = f"f.is_news=0 AND f.enabled=1 AND {_NOT_SERIES}"
 REVIEW_VIEWS = {
     # Everything the DJ can still pick: a show's category can take it off air.
     "rotation": f"({_DECIDABLE} AND e.status IN ('new','queued') AND NOT EXISTS (SELECT 1"
@@ -168,8 +179,13 @@ REVIEW_WRITES = {
                     f" decided_at=CASE review WHEN 'pruned' THEN NULL ELSE {_SQL_NOW} END",
     # mark_played and clear_failures' fields, in the one statement a batch needs.
     # Only one leaving rotation is dated: a pruned one was never on the phone.
-    "never": "status='played', played_at=published_at, resume_seconds=NULL,"
-             " resume_at=NULL, play_uri=NULL, local_path=NULL, observed_seconds=NULL,"
+    # A Book's Place survives Mark heard.
+    "never": "status='played', played_at=published_at,"
+             " resume_seconds=CASE WHEN feed_id IN (SELECT id FROM feeds WHERE kind='series')"
+             " THEN resume_seconds ELSE NULL END,"
+             " resume_at=CASE WHEN feed_id IN (SELECT id FROM feeds WHERE kind='series')"
+             " THEN resume_at ELSE NULL END,"
+             " play_uri=NULL, local_path=NULL, observed_seconds=NULL,"
              " failure_count=0, pinned=0,"
              " review=CASE status WHEN 'archived' THEN 'pruned' ELSE 'never' END,"
              f" decided_at=CASE status WHEN 'archived' THEN NULL ELSE {_SQL_NOW} END",
@@ -227,6 +243,8 @@ class EpisodeSeed(NamedTuple):
     published_at: str
     duration_seconds: int | None = None
     description: str | None = None
+    chapters_json: str | None = None
+    image_url: str | None = None
 
 
 class Database:
@@ -329,6 +347,17 @@ class Database:
             # to the phone in a single sync.
             if "decided_at" not in cols:
                 c.execute("ALTER TABLE episodes ADD COLUMN decided_at TEXT")
+            # Series. Chapters and the per-episode image come only from a
+            # parsed feed body, so the validators are cleared once here, as
+            # they were for descriptions.
+            if "kind" not in feed_cols:
+                c.execute("ALTER TABLE feeds ADD COLUMN kind"
+                          " TEXT NOT NULL DEFAULT 'station'")
+            if "chapters_json" not in cols:
+                c.execute("ALTER TABLE episodes ADD COLUMN chapters_json TEXT")
+                c.execute("UPDATE feeds SET etag=NULL, last_modified=NULL")
+            if "image_url" not in cols:
+                c.execute("ALTER TABLE episodes ADD COLUMN image_url TEXT")
             c.execute(
                 "CREATE INDEX IF NOT EXISTS idx_episodes_media_key"
                 " ON episodes (media_key)"
@@ -420,8 +449,20 @@ class Database:
             c.execute("UPDATE feeds SET enabled = 1 - enabled WHERE id=?", (feed_id,))
 
     def set_feed_news(self, feed_id: int, is_news: bool) -> None:
+        """A news station is never a Series: turning news on clears the kind."""
         with self._conn() as c:
-            c.execute("UPDATE feeds SET is_news=? WHERE id=?", (int(is_news), feed_id))
+            c.execute(
+                "UPDATE feeds SET is_news=?1,"
+                " kind=CASE WHEN ?1 THEN 'station' ELSE kind END WHERE id=?2",
+                (int(is_news), feed_id))
+
+    def set_feed_kind(self, feed_id: int, kind: str) -> None:
+        """A Series is never news: making a station one clears is_news."""
+        with self._conn() as c:
+            c.execute(
+                "UPDATE feeds SET kind=?1,"
+                " is_news=CASE WHEN ?1='series' THEN 0 ELSE is_news END WHERE id=?2",
+                (kind, feed_id))
 
     def counts_by_feed(self) -> dict[int, dict[str, int]]:
         with self._conn() as c:
@@ -508,12 +549,12 @@ class Database:
         committed and closed: 20.6s for a single 2851-episode feed on the
         deployed host, 0.04s batched.
 
-        Rows that already exist are left alone apart from duration and
-        description backfills, which ride the same transaction. Episodes
-        ingested before either was parsed have none, and the feed is the only
-        place one can come from.
+        Rows that already exist are left alone apart from duration,
+        description, chapter and image backfills, which ride the same
+        transaction. Episodes ingested before any of them was parsed have
+        none, and the feed is the only place one can come from.
 
-        Both backfills are guarded on IS NULL, so they fill gaps and never
+        Every backfill is guarded on IS NULL, so they fill gaps and never
         overwrite: a show that later rewrites its notes does not silently
         rewrite history here, and a second full refresh is a no-op.
 
@@ -534,10 +575,12 @@ class Database:
             c.executemany(
                 "INSERT OR IGNORE INTO episodes"
                 " (feed_id, guid, title, audio_url, published_at,"
-                "  duration_seconds, description, media_key, status)"
-                " VALUES (?,?,?,?,?,?,?,?,?)",
+                "  duration_seconds, description, chapters_json, image_url,"
+                "  media_key, status)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 [(feed_id, e.guid, e.title, e.audio_url, e.published_at,
-                  e.duration_seconds, e.description, media_key_of(e.audio_url),
+                  e.duration_seconds, e.description, e.chapters_json,
+                  e.image_url, media_key_of(e.audio_url),
                   "archived" if title_is_skipped(e.title, prefixes) else "new")
                  for e in episodes if guid_identity(e.guid) not in known],
             )
@@ -553,6 +596,18 @@ class Database:
                 " WHERE feed_id=? AND guid=? AND description IS NULL",
                 [(e.description, feed_id, e.guid) for e in episodes
                  if e.description is not None],
+            )
+            c.executemany(
+                "UPDATE episodes SET chapters_json=?"
+                " WHERE feed_id=? AND guid=? AND chapters_json IS NULL",
+                [(e.chapters_json, feed_id, e.guid) for e in episodes
+                 if e.chapters_json is not None],
+            )
+            c.executemany(
+                "UPDATE episodes SET image_url=?"
+                " WHERE feed_id=? AND guid=? AND image_url IS NULL",
+                [(e.image_url, feed_id, e.guid) for e in episodes
+                 if e.image_url is not None],
             )
             return inserted
 
@@ -619,7 +674,8 @@ class Database:
         listener took out of rotation (decided_at), each as of `reported_at`.
         An archive goes as played too — gpodder has no other way to take an
         episode off a phone's queue — so a later "Add to rotation" brings it
-        back here but cannot un-play it there.
+        back here but cannot un-play it there. A Series is not offered to a
+        phone at all, so its Books are left out.
         `>=`, not `>`: since is second-granularity, and an episode played in
         the same second as a prior sync must not be lost.
 
@@ -630,7 +686,7 @@ class Database:
         reported = "COALESCE(e.decided_at, e.played_at)"
         query = (f"SELECT e.*, f.url AS feed_url, {reported} AS reported_at"
                  " FROM episodes e JOIN feeds f ON f.id=e.feed_id"
-                 f" WHERE ((e.status='played' AND {reported}>=?)"
+                 f" WHERE f.kind<>'series' AND ((e.status='played' AND {reported}>=?)"
                  " OR (e.status='archived' AND e.decided_at>=?))")
         with self._conn() as c:
             rows = c.execute(query + " ORDER BY reported_at ASC, e.id ASC LIMIT ?",
@@ -643,11 +699,15 @@ class Database:
                 (since_iso, since_iso, last["reported_at"], last["id"])).fetchall()
 
     def episodes_with_resume_since(self, since_iso: str) -> list[sqlite3.Row]:
+        """Rows to report to a phone as in progress. A place on a heard or
+        back-catalog episode is not: sent, it would put the episode back in
+        the phone's queue. Books are left out with their Series."""
         with self._conn() as c:
             return c.execute(
                 "SELECT e.*, f.url AS feed_url FROM episodes e"
                 " JOIN feeds f ON f.id=e.feed_id"
                 " WHERE e.resume_seconds IS NOT NULL AND e.resume_at>=?"
+                " AND e.status NOT IN ('played','archived') AND f.kind<>'series'"
                 " ORDER BY e.resume_at ASC",
                 (since_iso,),
             ).fetchall()
@@ -680,7 +740,7 @@ class Database:
         with self._conn() as c:
             return c.execute(
                 "SELECT f.* FROM feeds f LEFT JOIN categories cat ON cat.id=f.category_id"
-                " WHERE f.enabled=1 AND f.is_news=0"
+                " WHERE f.enabled=1 AND f.is_news=0 AND f.kind<>'series'"
                 " AND (f.category_id IS NULL OR cat.rotation_enabled=1) AND EXISTS"
                 " (SELECT 1 FROM episodes e WHERE e.feed_id=f.id AND e.status='new'"
                 f"{cool}) ORDER BY f.id",
@@ -726,14 +786,15 @@ class Database:
             )
 
     def mark_played(self, episode_id: int, played_at: str,
-                    never: bool = False) -> str | None:
+                    never: bool = False, keep_place: bool = False) -> str | None:
         with self._conn() as c:
             row = c.execute(
                 "SELECT local_path FROM episodes WHERE id=?", (episode_id,)
             ).fetchone()
+            place = "" if keep_place else ", resume_seconds=NULL, resume_at=NULL"
             c.execute(
-                "UPDATE episodes SET status='played', played_at=?, resume_seconds=NULL,"
-                " resume_at=NULL, play_uri=NULL, local_path=NULL,"
+                f"UPDATE episodes SET status='played', played_at=?{place},"
+                " play_uri=NULL, local_path=NULL,"
                 " observed_seconds=NULL, review=?, decided_at=NULL WHERE id=?",
                 (played_at, "never" if never else None, episode_id),
             )
@@ -770,12 +831,14 @@ class Database:
         Back to 'new' so a later rotation retries it — a CDN outage is not a
         reason to lose an episode out of the backlog for good. Returns True
         once the count reaches max_failures and the episode is given up on as
-        'skipped', so a permanently dead link stops cycling."""
+        'skipped', so a permanently dead link stops cycling. A Book takes no
+        strike and keeps its Place."""
         with self._conn() as c:
             row = c.execute(
-                "SELECT failure_count FROM episodes WHERE id=?", (episode_id,)
+                "SELECT e.failure_count, f.kind FROM episodes e"
+                " JOIN feeds f ON f.id=e.feed_id WHERE e.id=?", (episode_id,)
             ).fetchone()
-            if row is None:
+            if row is None or row["kind"] == "series":
                 return False
             count = int(row["failure_count"] or 0) + 1
             spent = count >= max_failures
@@ -822,6 +885,12 @@ class Database:
         with self._conn() as c:
             c.execute("UPDATE episodes SET pinned=? WHERE id=?",
                       (int(pinned), episode_id))
+
+    def clear_pins(self, feed_id: int) -> None:
+        """Unpin every episode of a station, in one write."""
+        with self._conn() as c:
+            c.execute("UPDATE episodes SET pinned=0 WHERE feed_id=? AND pinned=1",
+                      (feed_id,))
 
     def set_up_next(self, episode_ids: list[int]) -> None:
         self.kv_set(self._ORDER_KEY, json.dumps([int(i) for i in episode_ids]))
@@ -900,6 +969,14 @@ class Database:
                 "UPDATE episodes SET status='new', play_uri=NULL WHERE id=?", (episode_id,)
             )
 
+    def restore_status(self, episode_id: int, status: str) -> None:
+        """Hand a queued episode back the status it had before it was staged,
+        its place kept. One that has left 'queued' since keeps what it is."""
+        with self._conn() as c:
+            c.execute(
+                "UPDATE episodes SET status=?, play_uri=NULL"
+                " WHERE id=? AND status='queued'", (status, episode_id))
+
     def revert_all_queued(self) -> int:
         with self._conn() as c:
             cur = c.execute(
@@ -967,12 +1044,16 @@ class Database:
     def episodes_for_feed_page(self, feed_id: int, page: int, page_size: int,
                                q: str | None = None,
                                shelf: str | None = None) -> list[sqlite3.Row]:
+        """A Series lists its Books first to last; any other station lists
+        newest first."""
         offset = max(0, page - 1) * page_size
         where, params = self._feed_episode_filter(feed_id, q, shelf)
         with self._conn() as c:
+            feed = c.execute("SELECT kind FROM feeds WHERE id=?", (feed_id,)).fetchone()
+            order = "ASC" if feed and feed["kind"] == "series" else "DESC"
             return c.execute(
                 f"SELECT * FROM episodes WHERE {where}"
-                " ORDER BY published_at DESC, id DESC LIMIT ? OFFSET ?",
+                f" ORDER BY published_at {order}, id {order} LIMIT ? OFFSET ?",
                 [*params, page_size, offset],
             ).fetchall()
 
@@ -989,7 +1070,7 @@ class Database:
         offset = max(0, page - 1) * page_size
         with self._conn() as c:
             return c.execute(
-                "SELECT e.*, f.title AS feed_title FROM episodes e"
+                "SELECT e.*, f.title AS feed_title, f.kind AS feed_kind FROM episodes e"
                 " JOIN feeds f ON f.id=e.feed_id"
                 " WHERE e.title LIKE ? OR f.title LIKE ?"
                 " ORDER BY e.published_at DESC, e.id DESC LIMIT ? OFFSET ?",
@@ -1049,8 +1130,9 @@ class Database:
         by name lists its archive and its marked-heard episodes whatever it
         is: a news or turned-off station's sheet sends people here to add
         from its archive, and it has no other bulk path. What's in rotation
-        or waiting stays decidable-only through the views themselves."""
-        clauses = (["e.feed_id=?"] if feed_id else [_DECIDABLE]) + (
+        or waiting stays decidable-only through the views themselves. A
+        Series is the exception: by name or not, Review never lists it."""
+        clauses = (["e.feed_id=?", _NOT_SERIES] if feed_id else [_DECIDABLE]) + (
             ["e.title LIKE ?"] if q else [])
         params = ([feed_id] if feed_id else []) + ([f"%{q}%"] if q else [])
         return " AND ".join(clauses), params
@@ -1082,7 +1164,7 @@ class Database:
         where, params = self._review_filter(feed_id, q)
         with self._conn() as c:
             return c.execute(
-                "SELECT e.*, f.title AS feed_title FROM episodes e"
+                "SELECT e.*, f.title AS feed_title, f.kind AS feed_kind FROM episodes e"
                 f" JOIN feeds f ON f.id=e.feed_id WHERE {where} AND {REVIEW_VIEWS[view]}"
                 " ORDER BY e.published_at DESC, e.id DESC LIMIT ? OFFSET ?",
                 [*params, page_size, max(0, page - 1) * page_size],
@@ -1143,7 +1225,7 @@ class Database:
                 " SUM(e.status='archived' AND e.review IS 'back_catalog') AS back_catalog,"
                 " SUM(e.status='played' AND e.review IS 'never') AS never"
                 " FROM feeds f JOIN episodes e ON e.feed_id=f.id"
-                " WHERE f.is_news=0 AND f.enabled=1 GROUP BY f.id"
+                f" WHERE {_DECIDABLE} GROUP BY f.id"
                 " HAVING heard + kept + back_catalog + never > 0"
             ).fetchall()
 

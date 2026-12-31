@@ -772,3 +772,128 @@ def test_skip_titles_are_normalized_and_clearable(db) -> None:
     db.set_feed_skip_titles(feed, ["  "])
     assert db.get_feed(feed)["skip_titles"] is None
     assert db.get_episode(_titled(db, feed, "Selects: Salem"))["status"] == "new"
+
+
+# ── station kind, chapters and the per-episode image ─────────────────
+def _strip_book_columns(db: Database) -> None:
+    """Rewind a database to before Series existed, carrying the validators a
+    live feed would."""
+    with db._conn() as c:
+        c.execute("ALTER TABLE feeds DROP COLUMN kind")
+        c.execute("ALTER TABLE episodes DROP COLUMN chapters_json")
+        c.execute("ALTER TABLE episodes DROP COLUMN image_url")
+        c.execute("UPDATE feeds SET etag='W/\"abc\"', last_modified='Mon, 01 Jan 2026'")
+
+
+def _columns(db: Database, table: str) -> set[str]:
+    with db._conn() as c:
+        return {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+
+
+def test_book_columns_added_to_an_existing_database(db: Database) -> None:
+    fid = db.add_feed("https://x/rss", "Show", None, False)
+    eid = _ep(db, fid, 1)
+    _strip_book_columns(db)
+
+    db.init()
+
+    assert "kind" in _columns(db, "feeds")
+    assert {"chapters_json", "image_url"} <= _columns(db, "episodes")
+    # an existing Station is an ordinary one, and its rows are otherwise untouched
+    assert db.get_feed(fid)["kind"] == "station"
+    episode = db.get_episode(eid)
+    assert episode["chapters_json"] is None and episode["image_url"] is None
+    assert episode["status"] == "new"
+
+
+def test_adding_chapters_clears_validators_once(db: Database) -> None:
+    # An unchanged feed answers 304 and is never parsed, so without the clear
+    # an existing Station would never get its Chapters.
+    fid = db.add_feed("https://x/rss", "Show", None, False)
+    _strip_book_columns(db)
+
+    db.init()
+
+    feed = db.get_feed(fid)
+    assert feed["etag"] is None and feed["last_modified"] is None
+
+    db.set_feed_validators(fid, 'W/"abc"', "Mon, 01 Jan 2026")
+    db.init()
+
+    feed = db.get_feed(fid)
+    assert feed["etag"] == 'W/"abc"' and feed["last_modified"] == "Mon, 01 Jan 2026"
+
+
+def test_review_leaves_a_series_out(db) -> None:
+    """Counts, pages, select-all, the nav count, and the per-show tallies,
+    across the library and with the Series asked for by name."""
+    show, _ = _review_library(db)
+    fresh, old = _by_guid(db, show, "fresh")["id"], _by_guid(db, show, "old")["id"]
+    db.archive_episode(old)
+    db.set_feed_kind(show, "series")
+    none = {"rotation": 0, "recent": 0, "back_catalog": 0, "never": 0}
+    assert db.review_counts() == none
+    assert db.review_counts(show) == none
+    assert db.review_pending() == 0
+    assert db.review_page("rotation", 1, 25) == []
+    assert db.review_page("back_catalog", 1, 25, show) == []
+    assert db.review_ids("back_catalog", show) == []
+    db.set_feed_kind(show, "station")
+    db.review_episodes([fresh], "never")
+    assert [r["id"] for r in db.review_shows()] == [show]
+    db.set_feed_kind(show, "series")
+    assert db.review_shows() == []
+
+
+def test_mark_played_can_keep_a_place(db: Database) -> None:
+    fid = db.add_feed("https://x/rss", "Saga", None, False)
+    db.set_feed_kind(fid, "series")
+    book = _ep(db, fid, 1)
+    db.set_resume(book, 3600, "2026-12-30T10:00:00Z")
+
+    db.mark_played(book, "2026-12-30T12:00:00Z", never=True, keep_place=True)
+
+    row = db.get_episode(book)
+    assert row["status"] == "played" and row["review"] == "never"
+    assert row["resume_seconds"] == 3600
+    assert row["resume_at"] == "2026-12-30T10:00:00Z"
+
+
+def test_mark_failed_clears_an_episode_place_and_spares_a_book(db: Database) -> None:
+    station = db.add_feed("https://x/s", "Show", None, False)
+    ep = _ep(db, station, 1)
+    db.set_resume(ep, 600, "2026-12-30T10:00:00Z")
+
+    assert db.mark_failed(ep, "2026-12-30T11:00:00Z", 3) is False
+    row = db.get_episode(ep)
+    assert row["resume_seconds"] is None and row["failure_count"] == 1
+
+    series = db.add_feed("https://books.example.lan/rss", "Saga", None, False)
+    db.set_feed_kind(series, "series")
+    book = _ep(db, series, 1)
+    db.set_resume(book, 3600, "2026-12-30T10:00:00Z")
+
+    for i in range(4):
+        assert db.mark_failed(book, f"2026-12-30T11:0{i}:00Z", 3) is False
+    brow = db.get_episode(book)
+    assert brow["status"] == "new" and brow["failure_count"] == 0
+    assert brow["resume_seconds"] == 3600 and brow["resume_at"] == "2026-12-30T10:00:00Z"
+
+
+def test_review_mark_heard_keeps_a_books_place_and_clears_an_episodes(db: Database) -> None:
+    station = db.add_feed("https://x/s", "Show", None, False)
+    ep = _ep(db, station, 1)
+    db.set_resume(ep, 600, "2026-12-30T10:00:00Z")
+    series = db.add_feed("https://books.example.lan/rss", "Saga", None, False)
+    db.set_feed_kind(series, "series")
+    book = _ep(db, series, 1)
+    db.set_resume(book, 7200, "2026-12-30T10:00:00Z")
+
+    db.review_episodes([ep, book], "never")
+
+    assert db.get_episode(ep)["status"] == "played"
+    assert db.get_episode(ep)["resume_seconds"] is None
+    brow = db.get_episode(book)
+    assert brow["status"] == "played" and brow["review"] == "never"
+    assert brow["resume_seconds"] == 7200 and brow["resume_at"] == "2026-12-30T10:00:00Z"
+

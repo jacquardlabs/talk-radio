@@ -29,6 +29,9 @@ class Config:
     # else on this appliance gains one.
     gpodder_user: str | None
     gpodder_password: str | None
+    # Origins (scheme://host[:port]) the fetch guard admits although they
+    # resolve inside the house: an audiobook server on the LAN
+    trusted_origins: tuple[str, ...]
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Config":
@@ -52,4 +55,8 @@ class Config:
             warm_minutes=int(e.get("WARM_MINUTES", "5")),
             gpodder_user=e.get("GPODDER_USER") or None,
             gpodder_password=e.get("GPODDER_PASSWORD") or None,
+            trusted_origins=tuple(
+                entry.strip()
+                for entry in e.get("TRUSTED_ORIGINS", "").split(",")
+                if entry.strip()),
         )

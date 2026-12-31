@@ -2,6 +2,7 @@
 {"ok", "error"} JSON the dashboard turns into flash messages."""
 from __future__ import annotations
 
+import json
 import logging
 import mimetypes
 import re
@@ -14,6 +15,8 @@ from flask import (Flask, Response, g, jsonify, render_template, request,
 # Python's mimetypes table predates .webmanifest; without this the manifest
 # is served as application/octet-stream and browsers ignore it
 mimetypes.add_type("application/manifest+json", ".webmanifest")
+# Nor, in the container, does it know an audiobook's extension
+mimetypes.add_type("audio/mp4", ".m4b")
 
 import audio
 import feeds as feeds_mod
@@ -91,18 +94,23 @@ def usage_key(method: str, rule: str, view_args: dict) -> str:
     return f"{method} {rule}"
 
 
-def _episode_json(e, feed_title: str) -> dict:
+def _episode_json(e, feed_title: str, kind: str) -> dict:
     return {"id": e["id"], "title": e["title"], "published_at": e["published_at"],
             "status": e["status"], "show": feed_title, "feed_id": e["feed_id"],
+            # the station's kind: 'series' makes this episode a Book
+            "kind": kind,
+            "chapters": json.loads(e["chapters_json"]) if e["chapters_json"] else None,
+            "image": e["image_url"],
             "pinned": bool(e["pinned"]),
             # Non-null means the title carries a part marker, so the client
-            # knows to offer "Queue series" without having to reimplement the
-            # parsing in JavaScript. series_key, matching what the action
+            # knows to offer "Queue story" without having to reimplement the
+            # parsing in JavaScript. story_key, matching what the action
             # actually groups on.
-            "arc": feeds_mod.series_key(e["title"]),
+            "story": feeds_mod.story_key(e["title"]),
             "failures": e["failure_count"],
             "duration": e["duration_seconds"],
-            "description": e["description"]}
+            "description": e["description"],
+            "place": e["resume_seconds"]}
 
 
 def _review_show_json(row) -> dict:
@@ -453,6 +461,10 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
             db.toggle_feed(feed_id)
         elif action == "news":
             db.set_feed_news(feed_id, not feed["is_news"])
+        elif action == "kind":
+            # through the DJ: a new Series leaves Up Next and the speaker
+            return result(dj.set_station_kind(
+                feed_id, "station" if feed["kind"] == "series" else "series"))
         elif action == "unarchive":
             db.unarchive_feed(feed_id)
         else:
@@ -532,7 +544,8 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         total = db.count_episodes_for_feed(feed_id, q, shelf)
         episodes = db.episodes_for_feed_page(feed_id, page, EPISODES_PAGE_SIZE, q, shelf)
         return jsonify({
-            "episodes": [_episode_json(e, feed["title"]) for e in episodes],
+            "episodes": [_episode_json(e, feed["title"], feed["kind"])
+                         for e in episodes],
             "page": page, "page_size": EPISODES_PAGE_SIZE, "total": total,
         })
 
@@ -546,7 +559,7 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         total = db.count_search_episodes(q)
         episodes = db.search_episodes(q, page, EPISODES_PAGE_SIZE)
         return jsonify({
-            "episodes": [_episode_json(e, e["feed_title"]) for e in episodes],
+            "episodes": [_episode_json(e, e["feed_title"], e["feed_kind"]) for e in episodes],
             "page": page, "page_size": EPISODES_PAGE_SIZE, "total": total,
         })
 
@@ -579,6 +592,12 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
             return result("no such episode"), 404
         return result(dj.drop_for_good(episode_id))
 
+    @app.post("/episodes/<int:episode_id>/start_over")
+    def start_over_episode(episode_id: int):
+        if db.get_episode(episode_id) is None:
+            return result("no such episode"), 404
+        return call_player(lambda: dj.start_over(episode_id))
+
     @app.post("/episodes/release")
     def release_episodes_bulk():
         body = request.get_json(silent=True) or {}
@@ -598,7 +617,7 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         page = _page_arg()
         counts = db.review_counts(feed_id, q)
         return jsonify({
-            "episodes": [_episode_json(e, e["feed_title"])
+            "episodes": [_episode_json(e, e["feed_title"], e["feed_kind"])
                          for e in db.review_page(view, page, EPISODES_PAGE_SIZE, feed_id, q)],
             "page": page, "page_size": EPISODES_PAGE_SIZE,
             "total": counts[view], "counts": counts,
@@ -675,21 +694,22 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         return call_player(dj.refresh_queue)
 
     @app.post("/episodes/<int:episode_id>/queue_arc")
-    def queue_arc(episode_id: int):
+    def queue_story(episode_id: int):
         if db.get_episode(episode_id) is None:
             return result("no such episode"), 404
-        return call_player(lambda: dj.queue_arc(episode_id))
+        return call_player(lambda: dj.queue_story(episode_id))
 
     @app.get("/api/episodes/<int:episode_id>/arc")
-    def api_episode_arc(episode_id: int):
-        """What "Queue series" would enqueue, so the button can name the count
+    def api_episode_story(episode_id: int):
+        """What "Queue story" would enqueue, so the button can name the count
         before the user commits to it."""
         episode = db.get_episode(episode_id)
         if episode is None:
             return jsonify({"error": "no such episode"}), 404
         feed = db.get_feed(episode["feed_id"])
-        parts = dj.arc_parts(episode)
-        return jsonify({"parts": [_episode_json(e, feed["title"] if feed else "")
+        parts = dj.story_parts(episode)
+        return jsonify({"parts": [_episode_json(e, feed["title"] if feed else "",
+                                                feed["kind"] if feed else "station")
                                   for e in parts]})
 
     @app.post("/queue/reorder")

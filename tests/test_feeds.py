@@ -1,14 +1,16 @@
+import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import feedparser
 import pytest
 
+import audio
 from config import Config
-from db import Database
+from db import Database, EpisodeSeed
 from feeds import (FeedFetch, add_feed_from_parsed, ingest_entries, refresh_all,
                    refresh_news)
-from rss_fixtures import rss
+from rss_fixtures import SHELF, rss, series_rss
 
 NOW = datetime.now(timezone.utc)
 
@@ -357,3 +359,75 @@ def test_a_feed_url_passes_through_untouched() -> None:
 
     assert feeds_mod.feed_url_for("https://anchor.fm/s/10181c7c8/podcast/rss", "UA") \
         == "https://anchor.fm/s/10181c7c8/podcast/rss"
+
+
+# ── Series ──────────────────────────────────────────────────────────
+SAGA = [
+    ("Book One", [("00:00:00.000", "Opening <b>Credits</b>"),
+                  ("01:02:03.500", "Chapter 1"), ("7200", "Chapter 2")]),
+    ("Book Two", [("00:00:00.000", "Prologue"), ("00:10:00", "<b></b>")]),
+    ("Book Three", []),
+]
+
+
+def trusts(monkeypatch, *origins: str) -> None:
+    """Configure the trusted origins for one test; restored afterwards."""
+    monkeypatch.setattr(audio, "_trusted_origins", frozenset())
+    audio.trust_origins(origins)
+
+
+def _books(db: Database, feed_id: int) -> dict:
+    return {e["title"]: e for e in db.episodes_for_feed(feed_id)}
+
+
+def test_serial_feed_on_a_trusted_origin_is_added_as_a_series(db: Database, monkeypatch) -> None:
+    trusts(monkeypatch, SHELF)
+    parsed = feedparser.parse(series_rss("Saga", SAGA))
+    fid = add_feed_from_parsed(db, parsed, f"{SHELF}/feeds/saga.xml", False)
+    assert db.get_feed(fid)["kind"] == "series"
+    # every Book unheard, whatever include mode the form sent
+    assert _statuses(db, fid) == {"guid-book-one": "new", "guid-book-two": "new",
+                                  "guid-book-three": "new"}
+
+
+def test_serial_feed_on_an_untrusted_origin_is_an_ordinary_station(db: Database,
+                                                                   monkeypatch) -> None:
+    trusts(monkeypatch, SHELF)
+    parsed = feedparser.parse(series_rss("Saga", SAGA))
+    fid = add_feed_from_parsed(db, parsed, "https://pods.example.com/saga.xml", False)
+    assert db.get_feed(fid)["kind"] == "station"
+    assert _statuses(db, fid) == {"guid-book-one": "archived", "guid-book-two": "archived",
+                                  "guid-book-three": "new"}
+
+
+def test_chapters_and_image_are_stored_from_the_feed(db: Database) -> None:
+    parsed = feedparser.parse(series_rss("Saga", SAGA))
+    fid = add_feed_from_parsed(db, parsed, f"{SHELF}/feeds/saga.xml", False)
+    books = _books(db, fid)
+    # start in whole seconds, title reduced to plain text
+    assert json.loads(books["Book One"]["chapters_json"]) == [
+        [0, "Opening Credits"], [3723, "Chapter 1"], [7200, "Chapter 2"]]
+    assert books["Book One"]["image_url"] == f"{SHELF}/covers/book-one.jpg"
+    assert books["Book One"]["duration_seconds"] == 36001
+    # a title that is only markup leaves no markup behind
+    assert json.loads(books["Book Two"]["chapters_json"]) == [[0, "Prologue"], [600, ""]]
+    assert books["Book Three"]["chapters_json"] is None
+
+
+def test_refresh_backfills_chapters_and_image_without_overwriting(db: Database) -> None:
+    fid = db.add_feed(f"{SHELF}/feeds/saga.xml", "Saga", None, False)
+    db.insert_episodes(fid, [
+        EpisodeSeed("guid-book-one", "Book One", f"{SHELF}/audio/book-one.m4b",
+                    "2026-01-01T00:00:00Z"),
+        EpisodeSeed("guid-book-two", "Book Two", f"{SHELF}/audio/book-two.m4b",
+                    "2026-01-02T00:00:00Z", chapters_json='[[0, "Kept"]]',
+                    image_url="https://kept.example.com/cover.jpg"),
+    ])
+
+    ingest_entries(db, fid, feedparser.parse(series_rss("Saga", SAGA)))
+
+    books = _books(db, fid)
+    assert json.loads(books["Book One"]["chapters_json"])[1] == [3723, "Chapter 1"]
+    assert books["Book One"]["image_url"] == f"{SHELF}/covers/book-one.jpg"
+    assert books["Book Two"]["chapters_json"] == '[[0, "Kept"]]'
+    assert books["Book Two"]["image_url"] == "https://kept.example.com/cover.jpg"

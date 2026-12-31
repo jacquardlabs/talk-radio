@@ -1,4 +1,4 @@
-from audio import delete_local, guess_mime, media_url, normalize_uri, uris_match
+from audio import audio_ext, delete_local, guess_mime, media_url, normalize_uri, uris_match
 
 
 def test_guess_mime() -> None:
@@ -44,3 +44,9 @@ def test_stream_url_is_short_stable_and_identifying() -> None:
     # guesswork.
     assert stream_url("http://10.0.0.5:8080", 15546) == url
     assert normalize_uri(url) == url
+
+
+def test_m4b_is_announced_and_saved_as_mp4_audio() -> None:
+    url = "https://books.example.lan/shelf/book.m4b?tok=1"
+    assert guess_mime(url) == "audio/mp4"
+    assert audio_ext(url) == ".m4b"

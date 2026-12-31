@@ -30,6 +30,9 @@ class FakeSonosPlayer:
         # or after a removal renumbered the queue under it — and that is when
         # current_index() has to fall back to a guess.
         self.current_uri_override: str | None = None
+        # Optional: simulate a speaker that lands STOPPED (instead of staying
+        # PAUSED_PLAYBACK on the next track) when the current slot is removed.
+        self.stop_on_current_remove = False
 
     # ── SonosPlayer surface ───────────────────────────────────────────
     def transport_state(self) -> str:
@@ -62,6 +65,12 @@ class FakeSonosPlayer:
         del self.queue[index0]
         if index0 < self.index:
             self.index -= 1
+        elif index0 == self.index:
+            self.position = 0
+            if self.index >= len(self.queue) or self.stop_on_current_remove:
+                self.state = "STOPPED"
+                if self.index >= len(self.queue):
+                    self.index = max(0, len(self.queue) - 1)
 
     def clear_queue(self) -> None:
         self.queue = []
@@ -140,3 +149,11 @@ class FakeSonosPlayer:
         """Simulate someone starting Spotify: our queue is replaced."""
         self.queue = [{"uri": u, "title": "spotify", "show": ""} for u in uris]
         self.index = 0
+
+    def reboot(self) -> None:
+        """Simulate the speaker coming back from a power cut or a firmware
+        update: stopped, with nothing on its queue."""
+        self.queue = []
+        self.index = 0
+        self.position = 0
+        self.state = "STOPPED"

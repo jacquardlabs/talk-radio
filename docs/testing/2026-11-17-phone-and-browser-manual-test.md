@@ -455,7 +455,7 @@ From the three commits:
 - Decisions made before this deploy have no `decided_at` and don't reach the phone by incremental sync. See P1.
 - A bulk decision of more than 5000 rows reaches the phone over several syncs.
 - News never reaches the phone.
-- Remote reports (phone or browser) for the episode on air on Sonos are ignored.
+- Remote reports (phone or browser) for the episode playing on Sonos are ignored; while the speakers are paused on it, a newer finish or skip retires it without starting playback.
 - Play on this device:
   - It plays only while the On air page is open: there is no offline mode, and the tab must stay open.
   - It resumes 10s before the banked place.

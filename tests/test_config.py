@@ -1,3 +1,5 @@
+import pytest
+
 from config import Config
 
 
@@ -30,3 +32,15 @@ def test_overrides_and_derived_paths() -> None:
 def test_explicit_db_path_beats_derived() -> None:
     cfg = Config.from_env({"DATA_DIR": "/x", "DB_PATH": "/elsewhere/r.db"})
     assert cfg.db_path == "/elsewhere/r.db"
+
+
+@pytest.mark.parametrize("env", [{}, {"TRUSTED_ORIGINS": ""}])
+def test_no_origin_is_trusted_by_default(env: dict[str, str]) -> None:
+    assert Config.from_env(env).trusted_origins == ()
+
+
+def test_trusted_origins_are_a_comma_separated_list() -> None:
+    cfg = Config.from_env(
+        {"TRUSTED_ORIGINS": " https://books.example.lan, ,https://other.example.lan:8443"})
+    assert cfg.trusted_origins == (
+        "https://books.example.lan", "https://other.example.lan:8443")

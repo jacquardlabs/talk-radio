@@ -586,6 +586,8 @@ function renderPage(raw) {
     // news back in rotation would only lead Up Next again
     for (const action of ["skip_later", "skip_archive"])
       document.querySelector(`[data-player="${action}"]`).hidden = np.is_news;
+    // a Book is never a row in Up next, so it cannot be sent back there
+    document.querySelector('[data-player="defer"]').hidden = np.kind === "series";
   } else {
     npAnchor = null;
     art.hidden = true;
@@ -811,6 +813,8 @@ function rowMenu(e) {
     `<button type="button" data-episode="${id}/play_now">Play now <i>interrupts what's on</i></button>` +
     `<button type="button" data-episode="${id}/pin">${e.pinned ? "Stop keeping" : "Keep in Up next"} ` +
     `<i>${e.pinned ? "Refresh all may replace it" : "Refresh all won't replace it"}</i></button>` +
+    (e.resume != null
+      ? `<button type="button" data-episode="${id}/start_over">Start over <i>clears your place</i></button>` : "") +
     (e.is_news ? "" :
       `<button type="button" data-drop="${id}/later">Back to rotation <i>plays another day</i></button>` +
       `<button type="button" data-drop="${id}/archive">Archive <i>won't play unless you add it back</i></button>`) +

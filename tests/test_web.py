@@ -950,12 +950,12 @@ def test_stream_upstream_failure_is_502_not_500(client, monkeypatch) -> None:
     assert resp.get_json()["ok"] is False
 
 
-# ── shortlist and series routes ───────────────────────────────────────
+# ── shortlist and story routes ────────────────────────────────────────
 
 def _feed_with(db: Database, titles: list[str]) -> int:
-    fid = db.add_feed("https://arc/rss", "Arc Show", None, False)
+    fid = db.add_feed("https://story/rss", "Story Show", None, False)
     for i, t in enumerate(titles, start=1):
-        db.insert_episode(fid, f"g-{i}", t, f"https://cdn/arc/{i}.mp3",
+        db.insert_episode(fid, f"g-{i}", t, f"https://cdn/story/{i}.mp3",
                           f"2020-01-0{i}T00:00:00Z")
     return fid
 
@@ -989,8 +989,8 @@ def test_pin_route_404s_on_unknown_episode(client) -> None:
     assert c.post("/episodes/999999/pin").status_code == 404
 
 
-def test_episode_json_exposes_pin_and_series(client) -> None:
-    """The client shows "Queue series" only where there is one, so the arc key
+def test_episode_json_exposes_pin_and_story(client) -> None:
+    """The client shows "Queue story" only where there is one, so the story key
     has to travel with the row rather than being reimplemented in JavaScript."""
     c, db, _ = client
     fid = _feed_with(db, ["The Siege (Part One)", "Solo Episode"])
@@ -998,13 +998,13 @@ def test_episode_json_exposes_pin_and_series(client) -> None:
     rows = c.get(f"/api/feeds/{fid}/episodes").get_json()["episodes"]
     by_title = {r["title"]: r for r in rows}
 
-    assert by_title["The Siege (Part One)"]["arc"]
-    assert by_title["Solo Episode"]["arc"] is None
+    assert by_title["The Siege (Part One)"]["story"]
+    assert by_title["Solo Episode"]["story"] is None
     assert by_title["Solo Episode"]["pinned"] is False
     assert by_title["Solo Episode"]["failures"] == 0
 
 
-def test_arc_preview_route_lists_the_parts(client) -> None:
+def test_story_preview_route_lists_the_parts(client) -> None:
     c, db, _ = client
     fid = _feed_with(db, ["The Siege (Part One)", "Solo Episode",
                           "The Siege (Part Two)"])
@@ -1017,7 +1017,7 @@ def test_arc_preview_route_lists_the_parts(client) -> None:
                                            "The Siege (Part Two)"]
 
 
-def test_queue_arc_route_queues_the_series(client) -> None:
+def test_queue_story_route_queues_the_story(client) -> None:
     c, db, player = client
     fid = _feed_with(db, ["The Siege (Part One)", "The Siege (Part Two)"])
     part_one = next(e for e in db.episodes_for_feed(fid)
@@ -1025,11 +1025,11 @@ def test_queue_arc_route_queues_the_series(client) -> None:
 
     assert c.post(f"/episodes/{part_one['id']}/queue_arc").get_json()["ok"] is True
 
-    assert player.queue_uris()[-2:] == ["https://cdn/arc/1.mp3",
-                                        "https://cdn/arc/2.mp3"]
+    assert player.queue_uris()[-2:] == ["https://cdn/story/1.mp3",
+                                        "https://cdn/story/2.mp3"]
 
 
-def test_queue_arc_route_reports_a_standalone_episode(client) -> None:
+def test_queue_story_route_reports_a_standalone_episode(client) -> None:
     c, db, _ = client
     fid = _feed_with(db, ["Solo Episode"])
     solo = db.oldest_new_for_feed(fid)
@@ -1037,7 +1037,7 @@ def test_queue_arc_route_reports_a_standalone_episode(client) -> None:
     body = c.post(f"/episodes/{solo['id']}/queue_arc").get_json()
 
     assert body["ok"] is False
-    assert "series" in body["error"].lower()
+    assert "story" in body["error"].lower()
 
 
 def test_status_reports_failures(client) -> None:
@@ -1346,3 +1346,184 @@ def test_device_player_recovers_and_keeps_its_place(no_sonos_client) -> None:
     assert b"if (audio.error) return void devicePlay(device.entry," in body
     assert b'post("/device/unskip", { episode_id: entry.episode_id, position: at })' in body
     assert b"if (device.entry && !audio.paused) deviceReport(device.entry, \"progress\");" in body
+
+
+# ── Series ──────────────────────────────────────────────────────────
+def test_series_and_news_clear_each_other(client) -> None:
+    c, db, _ = client
+    fid = db.add_feed("https://x/rss", "Show", None, is_news=True)
+
+    assert c.post(f"/feeds/{fid}/kind").get_json()["ok"] is True
+    feed = db.get_feed(fid)
+    assert feed["kind"] == "series" and not feed["is_news"]
+
+    assert c.post(f"/feeds/{fid}/news").get_json()["ok"] is True
+    feed = db.get_feed(fid)
+    assert feed["kind"] == "station" and feed["is_news"]
+
+
+def test_kind_action_returns_a_series_to_an_ordinary_station(client) -> None:
+    c, db, _ = client
+    fid = db.add_feed("https://x/rss", "Show", None, is_news=False)
+    c.post(f"/feeds/{fid}/kind")
+    assert db.get_feed(fid)["kind"] == "series"
+    c.post(f"/feeds/{fid}/kind")
+    feed = db.get_feed(fid)
+    assert feed["kind"] == "station" and not feed["is_news"]
+
+
+def _two_dated(db: Database, name: str) -> int:
+    fid = db.add_feed(f"https://{name}/rss", name, None, False)
+    db.insert_episode(fid, "g1", f"{name} 1", f"https://cdn/{name}/1.mp3", "2026-01-01T00:00:00Z")
+    db.insert_episode(fid, "g2", f"{name} 2", f"https://cdn/{name}/2.mp3", "2026-01-02T00:00:00Z")
+    return fid
+
+
+def test_a_series_lists_first_to_last_and_a_station_newest_first(client) -> None:
+    c, db, _ = client
+    series, station = _two_dated(db, "Saga"), _two_dated(db, "Show")
+    db.set_feed_kind(series, "series")
+
+    def titles(fid: int) -> list[str]:
+        rows = c.get(f"/api/feeds/{fid}/episodes").get_json()["episodes"]
+        return [r["title"] for r in rows]
+
+    assert titles(series) == ["Saga 1", "Saga 2"]
+    assert titles(station) == ["Show 2", "Show 1"]
+
+
+def test_episode_payload_carries_kind_chapters_and_image(client) -> None:
+    from db import EpisodeSeed
+    c, db, _ = client
+    series = db.add_feed("https://saga/rss", "Saga", None, False)
+    db.set_feed_kind(series, "series")
+    db.insert_episodes(series, [EpisodeSeed(
+        "b1", "Unmatched Book", "https://books.example.lan/audio/b1.m4b",
+        "2026-01-01T00:00:00Z", chapters_json='[[0, "Opening"], [90, "Chapter 1"]]',
+        image_url="https://books.example.lan/covers/b1.jpg")])
+    station = _two_dated(db, "Show")
+
+    [book] = c.get(f"/api/feeds/{series}/episodes").get_json()["episodes"]
+    assert book["kind"] == "series"
+    assert book["chapters"] == [[0, "Opening"], [90, "Chapter 1"]]
+    assert book["image"] == "https://books.example.lan/covers/b1.jpg"
+
+    plain = c.get(f"/api/feeds/{station}/episodes").get_json()["episodes"][0]
+    assert plain["kind"] == "station"
+    assert plain["chapters"] is None and plain["image"] is None
+
+    # the lists that join the Station in carry its kind too
+    [found] = c.get("/api/episodes/search?q=Unmatched").get_json()["episodes"]
+    assert found["kind"] == "series"
+
+
+def _series_and_show(db: Database) -> tuple[int, int]:
+    series, show = _two_dated(db, "Saga"), _two_dated(db, "Show")
+    db.set_feed_kind(series, "series")
+    return series, show
+
+
+@pytest.mark.parametrize("verb", ["play_next", "play_last", "pin", "queue_arc"])
+def test_queue_verbs_refuse_a_book(client, verb) -> None:
+    c, db, player = client
+    series, _show = _series_and_show(db)
+    book = db.episodes_for_feed(series)[0]["id"]
+    c.post("/player/play")
+    before, staged = db.up_next_order(), player.queue_uris()
+
+    body = c.post(f"/episodes/{book}/{verb}").get_json()
+
+    assert body["ok"] is False and "Book" in body["error"]
+    assert db.up_next_order() == before and player.queue_uris() == staged
+    row = db.get_episode(book)
+    assert row["status"] == "new" and not row["pinned"]
+
+
+def test_review_api_leaves_a_series_out(client) -> None:
+    c, db, _ = client
+    series, show = _series_and_show(db)
+    db.archive_episode(db.episodes_for_feed(series)[0]["id"])
+
+    listed = c.get("/api/review?view=rotation").get_json()
+    assert {e["feed_id"] for e in listed["episodes"]} == {show}
+    assert listed["counts"] == {"rotation": 2, "recent": 2, "back_catalog": 0, "never": 0}
+    named = c.get(f"/api/review?view=back_catalog&feed={series}").get_json()
+    assert named["episodes"] == [] and named["total"] == 0
+    assert c.get(f"/api/review/ids?view=back_catalog&feed={series}").get_json() == {"ids": []}
+    assert c.get("/api/status").get_json()["review_pending"] == 2
+
+
+def test_making_a_station_a_series_empties_it_from_up_next(client) -> None:
+    c, db, player = client
+    fid, _show = _two_dated(db, "Saga"), _two_dated(db, "Show")
+    c.post("/device/next")
+    c.post("/device/next")
+    ours = {e["id"] for e in db.episodes_for_feed(fid)}
+    assert ours & set(db.up_next_order())
+
+    assert c.post(f"/feeds/{fid}/kind").get_json()["ok"] is True
+
+    assert db.get_feed(fid)["kind"] == "series"
+    assert db.up_next_order() and not ours & set(db.up_next_order())
+    assert all(e["status"] == "new" for e in db.episodes_for_feed(fid))
+    station = next(s for s in c.get("/api/status").get_json()["stations"] if s["id"] == fid)
+    assert station["kind"] == "series"
+
+
+def _js_function(body: bytes, name: bytes) -> bytes:
+    start = body.index(b"function " + name + b"(")
+    return body[start:body.index(b"\n}\n", start)]
+
+
+def test_a_books_row_offers_no_way_into_up_next(no_sonos_client) -> None:
+    """Markup only. A Book's row has Play now, Archive, and Mark heard; the
+    queue verbs, and the ways back into rotation, belong to other rows."""
+    body = no_sonos_client[0].get("/stations").data
+    assert b'e.kind === "series" ? bookActions(e, onAir) : primary + epMenu(e)' in body
+    book = (_js_function(body, b"bookActions") + _js_function(body, b"menuHTML")
+            + _js_function(body, b"setAsideVerbs"))
+    assert b"setAsideVerbs(e)" in _js_function(body, b"bookActions")
+    for verb in (b"/play_now", b"/unrelease", b"/done"):
+        assert verb in book
+    for verb in (b"play_next", b"play_last", b"queue_arc", b"/release", b"/unheard", b"/pin"):
+        assert verb not in book
+
+
+def test_the_station_sheet_sets_the_kind(no_sonos_client) -> None:
+    body = no_sonos_client[0].get("/stations").data
+    assert b'data-feed="${f.id}/kind"' in body
+    assert b'f.kind === "series" ? "Not a Series" : "Make a Series"' in body
+
+
+def test_review_does_not_offer_a_series(no_sonos_client) -> None:
+    """The show picker lists what Review can list, and a Series' own sheet
+    does not send people there."""
+    c, _ = no_sonos_client
+    assert b'(!f.is_news && f.enabled && f.kind !== "series")' in c.get("/settings").data
+    assert b'archivedShown && !series' in c.get("/stations").data
+
+
+def test_a_book_on_air_is_not_offered_back_to_up_next(no_sonos_client) -> None:
+    body = no_sonos_client[0].get("/").data
+    assert b"""document.querySelector('[data-player="defer"]').hidden = np.kind === "series";""" in body
+
+
+def test_start_over_route_and_button(client) -> None:
+    c, db, player = client
+    series, _show = _series_and_show(db)
+    book = db.episodes_for_feed(series)[0]["id"]
+    db.set_resume(book, 3600)
+
+    [ep_json] = [e for e in c.get(f"/api/feeds/{series}/episodes").get_json()["episodes"]
+                 if e["id"] == book]
+    assert ep_json["place"] == 3600
+
+    assert c.post(f"/episodes/{book}/start_over").get_json() == {"ok": True, "error": None}
+    assert db.get_episode(book)["resume_seconds"] is None
+    assert c.post("/episodes/9999/start_over").status_code == 404
+
+    stations_body = c.get("/stations").data
+    assert b'/start_over">Start over' in _js_function(stations_body, b"setAsideVerbs")
+    board_body = c.get("/").data
+    assert b'/start_over">Start over' in _js_function(board_body, b"rowMenu")
+

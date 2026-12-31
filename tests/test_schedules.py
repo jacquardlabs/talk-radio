@@ -544,3 +544,149 @@ def test_fire_off_air_keeps_the_place_a_browser_reported(wake_env) -> None:
     assert player.state == "PLAYING"
     assert playing_episode(db, player)["id"] == head
     assert player.seeks[-1] == 1490      # the browser's place, less the usual 10s
+
+
+# ── wake schedule and a Book ──────────────────────────────────────────
+def add_book_series(db: Database, place: int = 3600) -> int:
+    fid = db.add_feed("https://books.example.lan/saga/feed.xml", "Saga", None, False)
+    db.set_feed_kind(fid, "series")
+    db.insert_episode(fid, "b1", "Book 1", "https://books.example.lan/saga/1.m4b",
+                      "2026-01-01T00:00:00Z", duration_seconds=72_000)
+    book = db.episodes_for_feed(fid)[0]["id"]
+    db.set_resume(book, place)
+    return book
+
+
+def test_wake_releases_a_paused_book_and_starts_news_and_up_next(wake_env) -> None:
+    db, dj, player = wake_env
+    dj.start()
+    dj.tick()
+    saved_head = db.up_next_order()[0]
+    dj.stop_off_air()
+    book = add_book_series(db, 3600)
+    assert dj.play_episode(book, "now") is None
+    player.listen(5400)
+    dj.tick()
+    dj.pause()
+    news_uri = add_news_feed(db)
+    make_schedule(db)
+
+    dj.check_schedules(now=MON_0803)
+
+    assert player.state == "PLAYING"
+    assert player.queue[0]["uri"] == news_uri
+    assert player.queue[1]["uri"] == db.get_episode(saved_head)["audio_url"]
+    assert db.get_episode(book)["audio_url"] not in player.queue_uris()
+    row = db.get_episode(book)
+    assert row["status"] == "new" and row["resume_seconds"] == 5400
+    assert db.list_schedules()[0]["last_fired_date"] == MON_0803.date().isoformat()
+
+
+def test_wake_releases_a_held_book_after_reboot_and_starts_up_next(wake_env) -> None:
+    db, dj, player = wake_env
+    dj.start()
+    dj.tick()
+    saved_head = db.up_next_order()[0]
+    dj.stop_off_air()
+    book = add_book_series(db, 3600)
+    assert dj.play_episode(book, "now") is None
+    player.listen(4200)
+    dj.tick()
+    dj.pause()
+    player.reboot()
+    dj.tick()
+    assert db.kv_get("dj_state") == "stopped"
+    make_schedule(db)
+
+    dj.check_schedules(now=MON_0803)
+
+    assert player.state == "PLAYING"
+    assert playing_episode(db, player)["id"] == saved_head
+    row = db.get_episode(book)
+    assert row["status"] == "new" and row["resume_seconds"] == 4200
+    assert db.list_schedules()[0]["last_fired_date"] == MON_0803.date().isoformat()
+
+
+def test_wake_leaves_a_playing_book_alone(wake_env) -> None:
+    db, dj, player = wake_env
+    book = add_book_series(db, 3600)
+    assert dj.play_episode(book, "now") is None
+    player.listen(4000)
+    dj.tick()
+    queue_before = player.queue_uris()
+    add_news_feed(db)
+    make_schedule(db)
+
+    dj.check_schedules(now=MON_0803)
+
+    assert player.grouped is True
+    assert player.state == "PLAYING"
+    assert player.queue_uris() == queue_before
+    assert player.position == 4000
+    assert db.list_schedules()[0]["last_fired_date"] == MON_0803.date().isoformat()
+
+
+@pytest.mark.parametrize("wake_env", [RegroupSilencesPlayer], indirect=True)
+def test_wake_restages_a_playing_book_if_regroup_silences_it(wake_env) -> None:
+    db, dj, player = wake_env
+    book = add_book_series(db, 3600)
+    assert dj.play_episode(book, "now") is None
+    player.listen(4000)
+    dj.tick()
+    add_news_feed(db)
+    make_schedule(db)
+
+    dj.check_schedules(now=MON_0803)
+
+    assert player.state == "PLAYING"
+    assert player.queue_uris() == [db.get_episode(book)["audio_url"]]
+    assert player.seeks[-1] == 3990
+    assert db.list_schedules()[0]["last_fired_date"] == MON_0803.date().isoformat()
+
+
+def test_wake_with_paused_book_and_no_speaker_releases_nothing_and_retries(
+        wake_env) -> None:
+    db, dj, player = wake_env
+    book = add_book_series(db, 3600)
+    assert dj.play_episode(book, "now") is None
+    player.listen(4200)
+    dj.tick()
+    dj.pause()
+    holder = {"player": None}
+    dj.get_player = lambda: holder["player"]
+    make_schedule(db)
+
+    dj.check_schedules(now=MON_0803)
+
+    assert db.list_schedules()[0]["last_fired_date"] is None
+    assert db.kv_get(dj._BOOK_KEY) is not None
+    assert db.get_episode(book)["resume_seconds"] == 4200
+
+    holder["player"] = player
+    dj.check_schedules(now=MON_0803 + timedelta(minutes=2))
+
+    assert player.state == "PLAYING"
+    assert db.kv_get(dj._BOOK_KEY) is None
+    assert db.get_episode(book)["status"] == "new"
+    assert db.get_episode(book)["resume_seconds"] == 4200
+    assert db.list_schedules()[0]["last_fired_date"] == MON_0803.date().isoformat()
+
+
+def test_warm_next_start_excludes_a_paused_book(wake_env, monkeypatch) -> None:
+    db, dj, player = wake_env
+    book = add_book_series(db, 3600)
+    dj.start()
+    dj.stop_off_air()
+    assert dj.play_episode(book, "now") is None
+    dj.pause()
+    make_schedule(db)
+    seen: list[str] = []
+    import dj as dj_mod
+    monkeypatch.setattr(dj_mod.audio, "resolve_audio_url",
+                        lambda url, ua: seen.append(url) or url)
+
+    dj.warm_next_start(now=MON_0803.replace(hour=7, minute=57))
+
+    assert db.get_episode(book)["audio_url"] not in seen
+    assert seen
+

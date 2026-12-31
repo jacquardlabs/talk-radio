@@ -21,6 +21,7 @@ from audio import resolve_audio_url
 from config import Config
 from db import Database
 from dj import DJ
+from fake_player import FakeSonosPlayer
 from web import create_app
 
 # Public literals, so nothing here needs a resolver. Documentation ranges
@@ -364,3 +365,96 @@ def test_media_files_are_served_nosniff(client, cfg: Config) -> None:
 
     assert resp.status_code == 200
     assert resp.headers["X-Content-Type-Options"] == "nosniff"
+
+
+def test_an_m4b_file_is_served_as_mp4_audio(client, cfg: Config) -> None:
+    import os
+
+    c, _ = client
+    os.makedirs(cfg.media_dir, exist_ok=True)
+    with open(os.path.join(cfg.media_dir, "ep7.m4b"), "wb") as f:
+        f.write(b"ftyp")
+
+    resp = c.get("/media/ep7.m4b")
+
+    assert resp.status_code == 200
+    assert resp.headers["Content-Type"] == "audio/mp4"
+
+
+# ── trusted origins ───────────────────────────────────────────────────
+# The one exception to the guard: an audiobook server inside the house,
+# named by exact scheme, host and port.
+
+LIBRARY = "https://books.example.lan"
+BOOK = f"{LIBRARY}/shelf/book.m4b"
+
+
+def trusts(monkeypatch, *origins: str) -> None:
+    """Configure the trusted origins for one test; restored afterwards."""
+    monkeypatch.setattr(audio, "_trusted_origins", frozenset())
+    audio.trust_origins(origins)
+
+
+@pytest.mark.parametrize("entry", [LIBRARY, f"{LIBRARY}:443/"])
+def test_a_trusted_origin_may_resolve_inward(monkeypatch, entry: str) -> None:
+    resolves_to(monkeypatch, "10.0.0.5")
+    trusts(monkeypatch, entry)
+    check_url(BOOK)
+
+
+@pytest.mark.parametrize("url", [
+    f"{LIBRARY}:8443/shelf/book.m4b",           # another port on the same box
+    "http://books.example.lan/shelf/book.m4b",  # another scheme
+    "http://books.example.lan:443/book.m4b",    # ...even on the trusted port
+    "https://printer.example.lan/",             # another name
+])
+def test_only_the_exact_origin_is_trusted(monkeypatch, url: str) -> None:
+    resolves_to(monkeypatch, "10.0.0.5")
+    trusts(monkeypatch, LIBRARY)
+    with pytest.raises(UnsafeURL):
+        check_url(url)
+
+
+def test_nothing_is_trusted_when_nothing_is_configured(monkeypatch) -> None:
+    resolves_to(monkeypatch, "10.0.0.5")
+    trusts(monkeypatch)
+    with pytest.raises(UnsafeURL):
+        check_url(BOOK)
+
+
+def test_a_malformed_entry_is_ignored(monkeypatch) -> None:
+    resolves_to(monkeypatch, "10.0.0.5")
+    trusts(monkeypatch, "books.example.lan", "https://",
+           "https://books.example.lan:nope", "https://[oops", LIBRARY)
+    check_url(BOOK)
+
+
+def test_a_trusted_origin_cannot_redirect_into_the_house(monkeypatch) -> None:
+    resolves_to(monkeypatch, "10.0.0.5")
+    trusts(monkeypatch, LIBRARY)
+    fetched = serve(monkeypatch, {BOOK: redirect_to(INTERNAL)})
+
+    with pytest.raises(UnsafeURL):
+        audio.safe_request("GET", BOOK, {}, timeout=5)
+
+    assert fetched == [BOOK]
+
+
+def test_download_mode_streams_a_trusted_book(
+        monkeypatch, db: Database, tmp_path) -> None:
+    """A Book runs to hours and its server is already in the house."""
+    resolves_to(monkeypatch, "10.0.0.5")
+    trusts(monkeypatch, LIBRARY)
+    fetched = serve(monkeypatch, {BOOK: FakeResponse(200, body=b"ftyp")})
+    cfg = Config.from_env({"DATA_DIR": str(tmp_path), "DOWNLOAD_MODE": "1",
+                           "BASE_URL": "http://radio.example.lan"})
+    player = FakeSonosPlayer()
+    dj = DJ(db, cfg, lambda: player)
+    fid = db.add_feed(f"{LIBRARY}/rss", "Shelf", None, False)
+    db.insert_episode(fid, "g-1", "Book 1", BOOK, "2026-01-01T00:00:00Z")
+
+    assert dj.play_episode(db.oldest_new_for_feed(fid)["id"], "now") is None
+
+    assert player.queue_uris() == [BOOK]
+    assert fetched == []
+    assert not (tmp_path / "media").exists()

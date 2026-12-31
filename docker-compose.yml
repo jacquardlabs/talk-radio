@@ -18,5 +18,8 @@ services:
       # Read from .env; both empty means no /api/2/* routes exist at all.
       - GPODDER_USER=${GPODDER_USER:-}
       - GPODDER_PASSWORD=${GPODDER_PASSWORD:-}
+      # LAN audio servers the fetch guard may reach, comma-separated, e.g.
+      # https://books.example.lan — set it in .env.
+      - TRUSTED_ORIGINS=${TRUSTED_ORIGINS:-}
     volumes:
       - ./data:/data

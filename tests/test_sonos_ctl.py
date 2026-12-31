@@ -1,3 +1,7 @@
+from types import SimpleNamespace
+
+import pytest
+
 import sonos_ctl
 from config import Config
 from db import Database
@@ -100,3 +104,56 @@ def test_find_speaker_explicit_ip_unreachable_does_not_fall_back(
     monkeypatch.setattr(sonos_ctl.soco, "discover",
                         lambda timeout=5: {_FakeZone("Other Room", "10.0.0.9")})
     assert find_speaker(db, cfg) is None
+
+
+class _RecordingSoco:
+    def __init__(self) -> None:
+        self.items: list = []
+
+    def add_to_queue(self, item, position: int = 0) -> None:
+        self.items.append(item)
+
+
+@pytest.mark.parametrize("uri, mime", [
+    ("https://books.example.lan/shelf/book.m4b", "audio/mp4"),
+    ("https://x/ep.mp3", "audio/mpeg"),
+])
+def test_enqueue_declares_the_type_of_the_file(uri: str, mime: str) -> None:
+    soco_device = _RecordingSoco()
+    player = sonos_ctl.SonosPlayer(
+        SimpleNamespace(group=SimpleNamespace(coordinator=soco_device)))
+
+    player.add_to_queue(uri, "Title", "Show")
+
+    assert soco_device.items[0].resources[0].protocol_info == f"http-get:*:{mime}:*"
+
+
+def test_positions_past_twenty_four_hours_roundtrip_over_soco() -> None:
+    """A 26h47m05s Book seeks past 24:00:00 and reads its position back."""
+    seeks: list[str] = []
+
+    class _LongSoco:
+        def seek(self, position: str) -> None:
+            seeks.append(position)
+
+        def get_current_track_info(self) -> dict[str, str]:
+            return {
+                "uri": "https://books.example.lan/shelf/book.m4b",
+                "playlist_position": "1",
+                "position": "25:00:02",
+                "duration": "26:47:05",
+                "title": "Long Book",
+            }
+
+    player = sonos_ctl.SonosPlayer(
+        SimpleNamespace(group=SimpleNamespace(coordinator=_LongSoco())))
+
+    assert seconds_to_hms(90_000) == "25:00:00"
+    assert hms_to_seconds("25:00:02") == 90_002
+    assert hms_to_seconds("26:47:05") == 96_425
+    player.seek_seconds(90_000)
+    assert seeks == ["25:00:00"]
+    cur = player.current()
+    assert cur is not None
+    assert cur.position == 90_002 and cur.duration == 96_425
+
