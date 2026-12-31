@@ -62,6 +62,21 @@
 .track .mark { position: absolute; top: 14px; left: 0; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%;
   background: var(--ink); box-shadow: 0 0 0 3px var(--paper); }
 .times { display: flex; justify-content: space-between; font-size: 13px; color: var(--slate); }
+.chbar { display: flex; align-items: center; gap: 6px; margin-top: 12px; }
+.chstep { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; border: 0;
+  background: none; color: var(--slate); cursor: pointer; }
+.chstep:hover { color: var(--ink); background: var(--hover); }
+.chstep:disabled { opacity: .4; cursor: default; background: none; }
+.chwrap { flex: 1; min-width: 0; }
+.chpick { max-width: 100%; justify-content: space-between; gap: 8px; }
+.chpick .ch-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-flap { max-height: 320px; overflow-y: auto; min-width: min(360px, 86vw); }
+.ch-flap button { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.ch-flap button.cur { font-weight: 600; color: var(--ink); background: var(--hover); }
+.ch-flap .ch-t { color: var(--slate); font-family: var(--figures); font-size: 13px; flex: none; }
+.book-prog { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 12px; color: var(--slate); }
+.book-bar { flex: 1; height: 3px; border-radius: 2px; background: var(--hair); overflow: hidden; }
+.book-fill { height: 100%; width: 0; background: var(--slate); border-radius: 2px; }
 
 /* One row where the column is wide enough. Where it is not, an upright
    tablet, level and off air wrap under the verbs. */
@@ -253,6 +268,14 @@ form.inline { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; ma
     <div class="np-meta" id="np-meta"></div>
     <div class="npdesc clamp" id="np-desc" hidden></div>
     <button type="button" class="more-link" id="np-more" aria-expanded="false" aria-controls="np-desc" hidden>More</button>
+    <div class="chbar" id="ch-bar" hidden>
+      <button type="button" class="chstep" id="btn-ch-prev" title="Previous chapter" aria-label="Previous chapter"><svg class="i sm" viewBox="0 0 24 24"><path d="M6 6v12M18 6l-9 6 9 6V6z"/></svg></button>
+      <div class="flapwrap chwrap">
+        <button type="button" class="tab small chpick" id="btn-chapters" data-flap="chapters-flap" aria-haspopup="true" aria-expanded="false"></button>
+        <div class="flap ch-flap" id="chapters-flap" hidden></div>
+      </div>
+      <button type="button" class="chstep" id="btn-ch-next" title="Next chapter" aria-label="Next chapter"><svg class="i sm" viewBox="0 0 24 24"><path d="M18 6v12M6 6l9 6-9 6V6z"/></svg></button>
+    </div>
     <div class="seekrow">
       <button type="button" class="seekstep" data-player="back_15" title="Back 15 seconds" aria-label="Back 15 seconds"><svg class="i" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4h4"/></svg></button>
       <div class="seekmid">
@@ -261,6 +284,10 @@ form.inline { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; ma
           <div class="mark" id="track-mark"></div>
         </div>
         <div class="times"><span id="t-pos">0:00</span><span id="t-dur">0:00</span></div>
+        <div class="book-prog" id="book-prog" hidden>
+          <div class="book-bar"><div class="book-fill" id="book-fill"></div></div>
+          <span class="fig" id="book-label"></span>
+        </div>
       </div>
       <button type="button" class="seekstep" data-player="fwd_30" title="Forward 30 seconds" aria-label="Forward 30 seconds"><svg class="i" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v4h-4"/></svg></button>
     </div>
@@ -346,6 +373,7 @@ form.inline { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; ma
 let lastSchedSig = "";
 let lastSleepHTML = "";
 let lastArtUrl = "";
+let lastChaptersSig = "";
 // server truth we extrapolate from between polls: the position the speaker
 // last reported, plus when we heard it, so a 1-second ticker can advance the
 // readout locally instead of stepping in 5-second jumps.
@@ -370,8 +398,69 @@ function sleepLabel(sleep) {
 // paints every position-driven readout (departs, min-left, progress bar,
 // times) from an arbitrary position, so the 5-second poll and the 1-second
 // interpolation ticker share one source of truth and can't drift apart.
+function chapterState(np, pos) {
+  const chs = np && Array.isArray(np.chapters) && np.chapters.length ? np.chapters : null;
+  if (!chs) return null;
+  const total = Math.max(np.duration || 0, chs[chs.length - 1][0]);
+  let idx = 0;
+  for (let i = 0; i < chs.length; i++) {
+    if (chs[i][0] <= pos + 0.5) idx = i; else break;
+  }
+  const start = chs[idx][0];
+  const end = idx + 1 < chs.length ? chs[idx + 1][0] : Math.max(total, start);
+  const dur = Math.max(0, end - start);
+  const elapsed = Math.max(0, Math.min(pos - start, dur));
+  return {
+    chs, idx,
+    title: chs[idx][1] || `Chapter ${idx + 1}`,
+    start, end, dur, elapsed,
+    remain: Math.max(0, dur - elapsed),
+    total,
+  };
+}
+
 function paintNowPlaying(np, pos, playing, paused) {
   if (seekDrag) return;   // the finger on the track owns these readouts
+  const ch = chapterState(np, pos);
+  if (ch) {
+    $("ch-bar").hidden = false;
+    const chLabel = `<span class="ch-lbl"><span class="fig">Ch. ${ch.idx + 1}/${ch.chs.length}</span> · ${esc(ch.title)}</span>` +
+      '<svg class="i sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>';
+    if ($("btn-chapters").innerHTML !== chLabel) $("btn-chapters").innerHTML = chLabel;
+    $("btn-ch-prev").disabled = ch.idx === 0 && ch.elapsed < 3;
+    $("btn-ch-next").disabled = ch.idx >= ch.chs.length - 1;
+    const chSig = `${np.episode_id}:${ch.idx}:${ch.chs.length}`;
+    if (lastChaptersSig !== chSig) {
+      lastChaptersSig = chSig;
+      $("chapters-flap").innerHTML =
+        `<span class="flap-title">Chapters (${ch.chs.length})</span>` +
+        ch.chs.map((c, i) =>
+          `<button type="button" class="${i === ch.idx ? "cur" : ""}" data-chapter="${c[0]}">` +
+          `<span>${esc(c[1] || `Chapter ${i + 1}`)}</span><span class="ch-t">${fmt(c[0])}</span></button>`
+        ).join("");
+    }
+    if (playing) {
+      $("np-meta").innerHTML = ch.dur
+        ? `<b>${fmtMins(Math.max(60, ch.remain))} left in chapter</b><span class="sep">, </span>ends at <span class="fig">${hm(new Date(Date.now() + ch.remain * 1000))}</span>`
+        : "";
+    } else {
+      $("np-meta").innerHTML = `<b>${paused ? "Paused" : "Stopped"}</b><span class="sep"> </span>at <span class="fig">${fmt(ch.elapsed)}</span> in chapter`;
+    }
+    const pct = ch.dur ? Math.min(100, 100 * ch.elapsed / ch.dur) : 0;
+    $("track-fill").style.width = `${pct}%`;
+    $("track-mark").style.left = `${pct}%`;
+    $("t-pos").textContent = fmt(ch.elapsed);
+    $("t-dur").textContent = fmt(ch.dur);
+    const bookPct = ch.total ? Math.min(100, 100 * pos / ch.total) : 0;
+    $("book-prog").hidden = !ch.total;
+    $("book-fill").style.width = `${bookPct}%`;
+    $("book-label").textContent = ch.total
+      ? `Book ${Math.round(bookPct)}% · ${fmt(pos)} / ${fmt(ch.total)}` : "";
+    return;
+  }
+  $("ch-bar").hidden = true;
+  $("book-prog").hidden = true;
+  lastChaptersSig = "";
   const dur = np.duration;
   const remain = dur ? dur - pos : 0;
   if (playing) {
@@ -597,6 +686,9 @@ function renderPage(raw) {
       (s.next_start ? `<span class="np-date">Next on air ${esc(s.next_start)}</span>` : "");
     setDeckTitle(s.dj_state === "playing" ? "Tuning in" : "Press Play to go on air");
     $("np-meta").textContent = "";
+    $("ch-bar").hidden = true;
+    $("book-prog").hidden = true;
+    lastChaptersSig = "";
     $("track-fill").style.width = "0%";
     $("track-mark").style.left = "0%";
     $("t-pos").textContent = "0:00";
@@ -1095,6 +1187,7 @@ function deviceEntryFromApi(ep) {
     is_news: !!ep.is_news,
     published_at: ep.published_at,
     duration: ep.duration,
+    chapters: ep.chapters || null,
     description: ep.description,
     image_url: ep.image,
     resume: ep.place,
@@ -1348,6 +1441,21 @@ document.addEventListener("click", (ev) => {
     setRowMenuOpen(null);
     return void post(`/episodes/${id}/drop`, { disposition }, btn);
   }
+  if (btn.dataset.chapter != null) {
+    closeFlaps(null);
+    return void seekToSeconds(Number(btn.dataset.chapter));
+  }
+  if (btn.id === "btn-ch-prev" || btn.id === "btn-ch-next") {
+    const np = status && status.now_playing;
+    const ch = chapterState(np, livePos());
+    if (!ch) return;
+    if (btn.id === "btn-ch-prev") {
+      const target = ch.elapsed > 5 ? ch.start : (ch.idx > 0 ? ch.chs[ch.idx - 1][0] : 0);
+      return void seekToSeconds(target);
+    }
+    if (ch.idx + 1 < ch.chs.length) return void seekToSeconds(ch.chs[ch.idx + 1][0]);
+    return;
+  }
   if (device.on && btn.dataset.player in DEVICE_STEPS) return void deviceStep(btn.dataset.player);
   if (btn.dataset.player === "skip_done") return void (device.on ? skipOnDevice() : skipOnAir(btn));
   // Off air now is the second press already: the menu was the first.
@@ -1368,11 +1476,18 @@ document.addEventListener("click", (ev) => {
   }
 });
 
+function seekToSeconds(sec) {
+  const s = Math.max(0, Math.round(sec));
+  if (device.on) deviceSeek(s);
+  else post("/player/seek", { seconds: s });
+}
+
 // ── seeking ────────────────────────────────────────────────────────
 // Same pointer-capture drag as the volume: the mark follows the finger and
 // the seek posts once on release. A plain tap is just a zero-length drag.
 let seekDrag = false;
 let seekFrac = null;
+let seekChapter = null;
 function seekFromEvent(ev) {
   const rect = $("track").getBoundingClientRect();
   seekFrac = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
@@ -1380,11 +1495,13 @@ function seekFromEvent(ev) {
   const pct = 100 * seekFrac;
   $("track-fill").style.width = `${pct}%`;
   $("track-mark").style.left = `${pct}%`;
-  $("t-pos").textContent = fmt(seekFrac * np.duration);
+  const span = seekChapter ? seekChapter.dur : np.duration;
+  $("t-pos").textContent = fmt(seekFrac * span);
 }
 $("track").addEventListener("pointerdown", (ev) => {
   const np = status && status.now_playing;
   if (!np || !np.duration) return;
+  seekChapter = chapterState(np, livePos());
   seekDrag = true;
   $("track").setPointerCapture(ev.pointerId);
   seekFromEvent(ev);
@@ -1394,12 +1511,14 @@ $("track").addEventListener("pointerup", () => {
   if (!seekDrag) return;
   seekDrag = false;
   const np = status && status.now_playing;
+  const ch = seekChapter;
+  seekChapter = null;
   if (np && np.duration && seekFrac != null) {
-    if (device.on) deviceSeek(seekFrac * np.duration);
-    else post("/player/seek", { seconds: Math.round(seekFrac * np.duration) });
+    const target = ch ? ch.start + seekFrac * ch.dur : seekFrac * np.duration;
+    seekToSeconds(target);
   }
 });
-$("track").addEventListener("pointercancel", () => { seekDrag = false; });
+$("track").addEventListener("pointercancel", () => { seekDrag = false; seekChapter = null; });
 
 $("btn-scan").addEventListener("click", async (ev) => {
   const btn = ev.currentTarget;
