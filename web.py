@@ -60,6 +60,7 @@ USAGE_BODY_VERBS = {
     "/feeds/bulk": "action",
     "/feeds/<int:feed_id>/backfill": "include",
     "/device/report": "event",
+    "/device/up_next": "action",
 }
 
 

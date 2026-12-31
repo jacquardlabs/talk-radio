@@ -782,3 +782,123 @@ def test_device_next_never_picks_a_book(env) -> None:
     assert [e["id"] for e in body["episodes"]] == [only_ep]
 
 
+# ── silent off-air queue edits ────────────────────────────────────────
+def test_device_up_next_off_air_edits_never_touch_speaker(tmp_path) -> None:
+    c, db, _ = _raising_client(tmp_path)
+    fid = make_feed(db, "showa", 5)
+    eps = [e["id"] for e in db.episodes_for_feed(fid)]
+    a, b, d, e, f = eps[4], eps[3], eps[2], eps[1], eps[0]
+    db.set_up_next([a, b])
+    db.mark_queued(a, None)
+    db.mark_queued(b, None)
+
+    # Play next without playing_id lands at the head, claimed and pinned.
+    r1 = c.post("/device/up_next", json={"action": "next", "episode_id": d})
+    assert r1.status_code == 200 and r1.get_json() == {"ok": True, "error": None}
+    assert db.up_next_order() == [d, a, b]
+    row_d = db.get_episode(d)
+    assert row_d["status"] == "queued" and row_d["pinned"] == 1
+
+    # Play next with playing_id naming the head lands behind it (index 1).
+    r2 = c.post("/device/up_next",
+                json={"action": "next", "episode_id": e, "playing_id": d})
+    assert r2.status_code == 200 and r2.get_json()["ok"] is True
+    assert db.up_next_order() == [d, e, a, b]
+    assert db.get_episode(e)["status"] == "queued" and db.get_episode(e)["pinned"] == 1
+
+    # Play last appends, claimed and pinned.
+    r3 = c.post("/device/up_next", json={"action": "last", "episode_id": f})
+    assert r3.status_code == 200 and r3.get_json()["ok"] is True
+    assert db.up_next_order() == [d, e, a, b, f]
+    assert db.get_episode(f)["status"] == "queued" and db.get_episode(f)["pinned"] == 1
+
+    # Move third saved row (a) to first (0).
+    r4 = c.post("/device/up_next", json={"action": "move", "episode_id": a, "to": 0})
+    assert r4.status_code == 200 and r4.get_json()["ok"] is True
+    assert db.up_next_order() == [a, d, e, b, f]
+
+
+def test_device_up_next_off_air_move_persists_across_start_and_news_not_movable(
+        env) -> None:
+    c, db, dj, player = env
+    fid = make_feed(db, "showa", 3)
+    eps = [e["id"] for e in db.episodes_for_feed(fid)][::-1]
+    for eid in eps:
+        db.mark_queued(eid, None)
+    db.set_up_next(eps)
+    news_fid = make_feed(db, "news", 1, is_news=True)
+    news_id = db.episodes_for_feed(news_fid)[0]["id"]
+
+    # Unstaged fresh news shown ahead of saved rows is not movable.
+    r_news = c.post("/device/up_next",
+                    json={"action": "move", "episode_id": news_id, "to": 1})
+    assert r_news.get_json()["ok"] is False
+
+    # Move third saved row to first, then start(): order persists behind news.
+    assert c.post("/device/up_next",
+                  json={"action": "move", "episode_id": eps[2], "to": 0}
+                  ).get_json()["ok"] is True
+    assert dj.start() is None
+    assert [db.get_episode(i)["audio_url"] for i in [news_id, eps[2], eps[0], eps[1]]] == (
+        player.queue_uris())
+
+
+def test_device_up_next_on_air_matches_dashboard_and_dashboard_off_air_still_starts(
+        env) -> None:
+    c, db, dj, player = env
+    fid = make_feed(db, "showa", 5)
+    eps = [e["id"] for e in db.episodes_for_feed(fid)][::-1]
+
+    # Dashboard play_next off air still starts the speakers.
+    assert c.post(f"/episodes/{eps[2]}/play_next").get_json()["ok"] is True
+    assert db.kv_get("dj_state") == "playing" and player.state == "PLAYING"
+
+    # On air: device next, last, and move edit the live speaker queue.
+    assert c.post("/device/up_next",
+                  json={"action": "next", "episode_id": eps[4]}).get_json()["ok"] is True
+    assert player.queue[player.index + 1]["uri"] == db.get_episode(eps[4])["audio_url"]
+
+    assert c.post("/device/up_next",
+                  json={"action": "last", "episode_id": eps[3]}).get_json()["ok"] is True
+    assert player.queue[-1]["uri"] == db.get_episode(eps[3])["audio_url"]
+
+    assert c.post("/device/up_next",
+                  json={"action": "move", "episode_id": eps[3], "to": 0}
+                  ).get_json()["ok"] is True
+    assert player.queue[player.index + 1]["uri"] == db.get_episode(eps[3])["audio_url"]
+
+
+@pytest.mark.parametrize("payload", [
+    {"action": "next"},
+    {"action": "last"},
+    {"action": "move", "to": 0},
+])
+def test_device_up_next_refuses_books_and_missing_rows(env, payload) -> None:
+    c, db, dj, _ = env
+    make_feed(db, "showa", 2)
+    series = make_feed(db, "saga", 2, kind="series")
+    book = db.episodes_for_feed(series)[0]["id"]
+    unlisted = db.episodes_with_status("new")[0]["id"]
+    before = db.up_next_order()
+
+    r = c.post("/device/up_next", json={**payload, "episode_id": book})
+    assert r.status_code == 200 and r.get_json()["ok"] is False
+    assert "Book" in r.get_json()["error"]
+    assert db.up_next_order() == before
+
+    # Reorder naming an unlisted ordinary Episode is refused.
+    r_missing = c.post("/device/up_next",
+                       json={"action": "move", "episode_id": unlisted, "to": 0})
+    assert r_missing.status_code == 200 and r_missing.get_json()["ok"] is False
+    assert db.up_next_order() == before
+
+    # Unknown episode is 404; bad action / missing 'to' is 400.
+    assert c.post("/device/up_next",
+                  json={"action": "next", "episode_id": 9999}).status_code == 404
+    assert c.post("/device/up_next",
+                  json={"action": "bogus", "episode_id": unlisted}).status_code == 400
+    assert c.post("/device/up_next",
+                  json={"action": "move", "episode_id": unlisted}).status_code == 400
+
+
+

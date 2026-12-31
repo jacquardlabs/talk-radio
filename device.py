@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 
 from flask import Blueprint, Response, g, jsonify, request
 
@@ -13,7 +14,9 @@ from config import Config
 from db import Database
 from dj import DJ
 
+logger = logging.getLogger(__name__)
 DEVICE_EVENTS = frozenset({"progress", "ended", "skip", "heard", "start_over"})
+UP_NEXT_ACTIONS = frozenset({"next", "last", "move"})
 _ISO_Z_FMT = "%Y-%m-%dT%H:%M:%SZ"
 
 
@@ -254,5 +257,42 @@ def create_blueprint(db: Database, dj: DJ, cfg: Config) -> Blueprint:
         if db.get_episode(episode_id) is None:
             return result("no such episode"), 404
         return result(dj.unskip_on_device(episode_id, position))
+
+    @bp.post("/device/up_next")
+    def device_up_next():
+        """Edit Up Next from a Device: next, last, or move. Silent off air."""
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return result("JSON object required"), 400
+        action = body.get("action")
+        if action not in UP_NEXT_ACTIONS:
+            return result(f"action must be one of {sorted(UP_NEXT_ACTIONS)}"), 400
+        try:
+            episode_id = _parse_int(body["episode_id"])
+        except (KeyError, TypeError, ValueError):
+            return result("episode_id (int) required"), 400
+        playing_id = None
+        if "playing_id" in body and body["playing_id"] is not None:
+            try:
+                playing_id = _parse_int(body["playing_id"])
+            except (TypeError, ValueError):
+                return result("playing_id must be an integer"), 400
+        to = None
+        if action == "move":
+            try:
+                to = _parse_int(body["to"])
+            except (KeyError, TypeError, ValueError):
+                return result("to (int) required for move"), 400
+        if db.get_episode(episode_id) is None:
+            return result("no such episode"), 404
+        try:
+            return result(dj.edit_up_next_from_device(
+                action, episode_id, playing_id=playing_id, to=to))
+        except Exception:
+            logger.exception("device up_next action failed")
+            invalidate = getattr(dj.get_player, "invalidate", None)
+            if invalidate:
+                invalidate()
+            return result("Speaker unreachable")
 
     return bp

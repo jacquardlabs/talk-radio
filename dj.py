@@ -1745,6 +1745,48 @@ class DJ:
         _, error = self.next_for_device(1)
         return error
 
+    def edit_up_next_from_device(
+        self, action: Literal["next", "last", "move"], episode_id: int,
+        *, playing_id: int | None = None, to: int | None = None,
+    ) -> str | None:
+        """Edit Up Next from a Device. Off air (and behind a Book) this writes
+        the saved order only and never wakes or touches the speakers. On air
+        without a Book it delegates to the existing speaker verbs."""
+        with self._lock:
+            episode = self.db.get_episode(episode_id)
+            if episode is None:
+                return "no such episode"
+            if self._is_book(episode):
+                return self._BOOK_ONLY_PLAYS_NOW
+            if self.db.kv_get("dj_state") == "playing" and self._book_on_air() is None:
+                if action == "next":
+                    return self.play_episode(episode_id, "next")
+                if action == "last":
+                    return self.play_episode(episode_id, "last")
+                return self.move_in_queue(episode_id, int(to or 0))
+            if action == "move":
+                order = [ep["id"] for ep in self._waiting()]
+                if episode_id not in order:
+                    return "That episode isn't in Up Next"
+                order.remove(episode_id)
+                order.insert(max(0, int(to or 0)), episode_id)
+                self.db.set_up_next(order)
+                return None
+            if action == "last":
+                self._save_in_up_next([episode], lead=False)
+                self.db.set_pinned(episode_id, True)
+                return None
+            if episode["status"] != "queued":
+                self.db.mark_queued(episode_id, None)
+            rest = [ep["id"] for ep in self._waiting() if ep["id"] != episode_id]
+            if (playing_id is not None and rest[:1] == [playing_id]
+                    and episode_id != playing_id):
+                self.db.set_up_next([playing_id, episode_id] + rest[1:])
+            else:
+                self.db.set_up_next([episode_id] + rest)
+            self.db.set_pinned(episode_id, True)
+            return None
+
     def unskip_on_device(self, episode_id: int, position: int) -> str | None:
         """Undo a Skip a browser made off air: back in rotation, at its place,
         and at the head of the saved Up Next, where the browser plays it again
