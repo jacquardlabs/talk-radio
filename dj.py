@@ -1787,6 +1787,123 @@ class DJ:
             self.db.set_pinned(episode_id, True)
             return None
 
+    def _restage_paused_episode(self, player, episode) -> str | None:
+        """Re-stage an ordinary Episode that was paused past the stale limit
+        without inserting news ahead of it or overwriting its banked Place."""
+        self._sleep_clear()
+        waiting = [ep for ep in self._waiting() if not self._is_book(ep)]
+        ordered = [episode] + [ep for ep in waiting if ep["id"] != episode["id"]]
+        window = ordered[:self.cfg.queue_ahead]
+        player.clear_queue()
+        resolved, failed = self._stage_batch(window, player)
+        for ep in failed:
+            self.db.mark_skipped(ep["id"])
+        for ep, uri, local_path in resolved:
+            self._enqueue(player, ep, staged=(uri, local_path))
+        self._top_up(player, 0, {ep["id"] for ep in window})
+        if player.queue_length() == 0:
+            self.db.kv_set("dj_state", "stopped")
+            self._set_paused(False)
+            return "Nothing to play — add a station first"
+        self._mark_transport_cmd()
+        player.play_from_queue(0)
+        self.db.kv_set("dj_state", "playing")
+        self._set_paused(False)
+        try:
+            _q, matches, cur_idx, _cur = self._match_queue(player)
+            self._bank_order(matches, cur_idx)
+        except Exception:
+            logger.exception("to_speakers: could not bank Up Next")
+        self._resume_tracking_episode_id = None
+        self._seek_to_pending_resume(player)
+        return None
+
+    def to_speakers(self, episode_id: int, position: int,
+                    at: str | None = None) -> str | None:
+        """Play on speakers: move listening from a Device to the speakers in
+        one request, carrying its Place under the newest-wins rule."""
+        with self._lock:
+            episode = self.db.get_episode(episode_id)
+            if episode is None:
+                return "no such episode"
+            player = self.get_player()
+            if player is None:
+                return self._NO_SPEAKER
+            if at is None or (episode["resume_at"] or "") <= at:
+                self.db.set_resume(episode_id, max(0, position), at)
+                episode = self.db.get_episode(episode_id)
+            place = episode["resume_seconds"]
+            on_air = self.db.kv_get("dj_state") == "playing"
+            if on_air and self._at_needle(player, episode_id):
+                transport = player.transport_state()
+                if transport not in self._LIVE_TRANSPORT:
+                    if transport == "PAUSED_PLAYBACK" and not self._pause_is_stale():
+                        if place is not None:
+                            player.seek_seconds(max(0, int(place)))
+                        player.play()
+                        self._set_paused(False)
+                        self._resume_tracking_episode_id = str(episode_id)
+                        self.db.kv_set("resume_episode_id", str(episode_id))
+                        return None
+                    if self._is_book(episode):
+                        self._sleep_clear()
+                        return self._play_book(player, episode)
+                    return self._restage_paused_episode(player, episode)
+            if self._is_book(episode):
+                return self.play_episode(episode_id, "now")
+            if episode["status"] in ("archived", "played"):
+                error = self.play_episode(episode_id, "now", resume=place)
+                if error is None:
+                    self._seek_to_pending_resume(player)
+                return error
+            if not on_air:
+                self._save_in_up_next([episode], lead=True)
+                self.db.set_pinned(episode_id, True)
+                return self.start()
+            error = self.play_episode(episode_id, "now", resume=place)
+            if error is None:
+                self._seek_to_pending_resume(player)
+            return error
+
+    def take_over(self) -> tuple[sqlite3.Row | None, int, str, str | None]:
+        """Continue here: pause the speakers when on air and return the
+        Episode with its banked Place and server clock; off air, pause nothing
+        and return the head of Up Next."""
+        with self._lock:
+            if self.db.kv_get("dj_state") == "playing":
+                player = self.get_player()
+                if player is None:
+                    return None, 0, utcnow_iso(), self._NO_SPEAKER
+                try:
+                    _, matches, cur_idx, cur = self._match_queue(player)
+                except Exception:
+                    logger.exception("take_over: cannot read player state")
+                    self._invalidate_player()
+                    return None, 0, utcnow_iso(), "Speaker unreachable"
+                episode = matches[cur_idx] if cur_idx < len(matches) else None
+                if episode is None:
+                    return None, 0, utcnow_iso(), "Current track isn't a station episode"
+                err = self.pause()
+                if err is not None:
+                    return None, 0, utcnow_iso(), err
+                now_iso = utcnow_iso()
+                fresh = self.db.get_episode(episode["id"]) or episode
+                position = (int(fresh["resume_seconds"])
+                            if fresh["resume_seconds"] is not None
+                            else (int(cur.position) if cur is not None else 0))
+                return fresh, position, now_iso, None
+            now_iso = utcnow_iso()
+            news = self.db.fresh_news()
+            leading = {ep["id"] for ep in news}
+            up_next = news + [
+                ep for ep in self._waiting()
+                if ep["id"] not in leading and not self._is_book(ep)
+            ]
+            if not up_next:
+                return None, 0, now_iso, None
+            head = up_next[0]
+            return head, int(head["resume_seconds"] or 0), now_iso, None
+
     def unskip_on_device(self, episode_id: int, position: int) -> str | None:
         """Undo a Skip a browser made off air: back in rotation, at its place,
         and at the head of the saved Up Next, where the browser plays it again

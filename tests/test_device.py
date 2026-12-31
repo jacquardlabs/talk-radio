@@ -901,4 +901,227 @@ def test_device_up_next_refuses_books_and_missing_rows(env, payload) -> None:
                   json={"action": "move", "episode_id": unlisted}).status_code == 400
 
 
+# ── speaker hand-offs (to_speakers & take_over) ───────────────────────
+def test_to_speakers_off_air_ordinary_with_news_plays_news_then_episode(
+        env) -> None:
+    c, db, dj, player = env
+    show = make_feed(db, "showa", 3)
+    ep = db.episodes_for_feed(show)[0]["id"]
+    news_fid = make_feed(db, "news", 1, is_news=True)
+    news_id = db.episodes_for_feed(news_fid)[0]["id"]
+
+    r = c.post("/device/to_speakers", json={
+        "episode_id": ep, "position": 900, "at": "2026-09-08T12:00:00Z",
+    })
+    assert r.status_code == 200 and r.get_json() == {"ok": True, "error": None}
+    assert player.state == "PLAYING"
+    assert player.queue[0]["uri"] == db.get_episode(news_id)["audio_url"]
+    assert player.queue[1]["uri"] == db.get_episode(ep)["audio_url"]
+    # When news ends and speaker advances to E, E resumes at 15:00 (less 10s).
+    player.listen(300)
+    dj.tick()
+    player.advance_to(1)
+    dj.tick()
+    assert player.seeks[-1] == 890
+
+
+def test_to_speakers_off_air_book_and_archived_episodes(env) -> None:
+    c, db, dj, player = env
+    make_feed(db, "showa", 3)
+    series = make_feed(db, "saga", 2, duration=72_000, kind="series")
+    book, arch_book = (e["id"] for e in db.episodes_for_feed(series))
+    db.archive_episode(arch_book)
+
+    # Off air Book at 6h: only Book staged, at 6h.
+    r = c.post("/device/to_speakers", json={
+        "episode_id": book, "position": 21_600, "at": "2026-09-08T12:00:00Z",
+    })
+    assert r.get_json() == {"ok": True, "error": None}
+    assert player.queue_uris() == [db.get_episode(book)["audio_url"]]
+    assert player.seeks[-1] == 21_590
+    dj.stop_off_air()
+
+    # Off air Archived Book: plays as Play now, Archived again after release.
+    r2 = c.post("/device/to_speakers", json={
+        "episode_id": arch_book, "position": 1800, "at": "2026-09-08T12:05:00Z",
+    })
+    assert r2.get_json() == {"ok": True, "error": None}
+    assert player.queue_uris() == [db.get_episode(arch_book)["audio_url"]]
+    assert player.seeks[-1] == 1790
+    dj.stop_off_air()
+    assert db.get_episode(arch_book)["status"] == "archived"
+
+    # Off air Archived ordinary Episode: plays as Play now, unheard/unarchived after release.
+    show = make_feed(db, "showb", 2)
+    arch_ep, other = (e["id"] for e in db.episodes_for_feed(show))
+    db.archive_episode(arch_ep)
+    r3 = c.post("/device/to_speakers", json={
+        "episode_id": arch_ep, "position": 600, "at": "2026-09-08T12:10:00Z",
+    })
+    assert r3.get_json() == {"ok": True, "error": None}
+    assert current_episode(db, player)["id"] == arch_ep
+    assert player.seeks[-1] == 590
+    dj.stop_off_air()
+    assert db.get_episode(arch_ep)["status"] == "queued"
+    dj.start()
+    assert current_episode(db, player)["id"] == arch_ep
+    # Releasing it via Play now on another ordinary Episode returns it to 'new', unarchived.
+    assert dj.play_episode(other, "now") is None
+    assert db.get_episode(arch_ep)["status"] == "new"
+
+
+def test_to_speakers_over_paused_or_playing_episode_and_over_paused_book(
+        env) -> None:
+    c, db, dj, player = env
+    show = make_feed(db, "showa", 5)
+    eps = [e["id"] for e in db.episodes_for_feed(show)][::-1]
+
+    # Paused on ordinary Episode A, hand off E: A back to Rotation with Place cleared.
+    dj.start()
+    player.listen(500)
+    dj.tick()
+    dj.pause()
+    a = current_episode(db, player)["id"]
+    e = eps[-1]
+    assert c.post("/device/to_speakers", json={
+        "episode_id": e, "position": 700, "at": "2026-09-08T12:00:00Z",
+    }).get_json()["ok"] is True
+    assert current_episode(db, player)["id"] == e
+    assert player.seeks[-1] == 690
+    row_a = db.get_episode(a)
+    assert row_a["status"] == "new" and row_a["resume_seconds"] is None
+
+    # Playing ordinary Episode E, hand off F: E treated as Play now treats it.
+    f = eps[-2]
+    player.listen(800)
+    dj.tick()
+    assert c.post("/device/to_speakers", json={
+        "episode_id": f, "position": 400, "at": "2026-09-08T12:05:00Z",
+    }).get_json()["ok"] is True
+    assert current_episode(db, player)["id"] == f
+    assert player.seeks[-1] == 390
+    row_e = db.get_episode(e)
+    assert row_e["status"] == "new" and row_e["resume_seconds"] is None
+
+    # Paused on a Book, hand off E: Book released keeping its Place.
+    series = make_feed(db, "saga", 1, duration=72_000, kind="series")
+    book = db.episodes_for_feed(series)[0]["id"]
+    db.set_resume(book, 3600)
+    assert dj.play_episode(book, "now") is None
+    player.listen(4000)
+    dj.tick()
+    dj.pause()
+    assert c.post("/device/to_speakers", json={
+        "episode_id": e, "position": 900, "at": "2026-09-08T12:10:00Z",
+    }).get_json()["ok"] is True
+    assert current_episode(db, player)["id"] == e
+    row_b = db.get_episode(book)
+    assert row_b["status"] == "new" and row_b["resume_seconds"] == 4000
+
+
+def test_to_speakers_resumes_in_place_when_already_paused_on_same_episode(
+        env, monkeypatch) -> None:
+    c, db, dj, player = env
+    make_feed(db, "showa", 4, duration=3600)
+    dj.start()
+    player.listen(1200)
+    dj.tick()
+    taken = c.post("/device/take_over").get_json()
+    assert taken["ok"] is True
+    ep_id = taken["episode"]["id"]
+    assert taken["position"] == 1200
+    assert player.state == "PAUSED_PLAYBACK"
+
+    # Fresh news arrives while paused; resuming same episode inserts no news & keeps queue.
+    make_feed(db, "news", 1, is_news=True)
+    queue_before = player.queue_uris()
+    future_at = (datetime.now(timezone.utc) + timedelta(seconds=5)
+                 ).strftime("%Y-%m-%dT%H:%M:%SZ")
+    r = c.post("/device/to_speakers", json={
+        "episode_id": ep_id, "position": 1860, "at": future_at,
+    })
+    assert r.get_json() == {"ok": True, "error": None}
+    assert player.state == "PLAYING"
+    assert player.queue_uris() == queue_before
+    assert player.position == 1860
+
+    # After a stale pause (> 30 min): re-staged with fresh URL at 31:00 (not 20:00).
+    dj.pause()
+    player.position = 1200  # stale speaker position from before
+    db.set_resume(ep_id, 1200, "2026-09-08T10:00:00Z")
+    db.kv_set("paused", (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat())
+    monkeypatch.setattr("audio.resolve_audio_url",
+                        lambda url, ua: f"{url}?fresh=1")
+    r2 = c.post("/device/to_speakers", json={
+        "episode_id": ep_id, "position": 1860, "at": "2026-09-08T12:00:00Z",
+    })
+    assert r2.get_json() == {"ok": True, "error": None}
+    assert player.state == "PLAYING"
+    assert current_episode(db, player)["id"] == ep_id
+    assert "?fresh=1" in player.queue[player.index]["uri"]
+    assert player.seeks[-1] == 1850
+
+
+def test_to_speakers_keeps_newer_banked_place_over_older_handoff(env) -> None:
+    c, db, dj, player = env
+    show = make_feed(db, "showa", 2)
+    ep = db.episodes_for_feed(show)[0]["id"]
+    db.set_resume(ep, 1500, "2026-09-08T12:00:00Z")
+
+    r = c.post("/device/to_speakers", json={
+        "episode_id": ep, "position": 600, "at": "2026-09-08T11:00:00Z",
+    })
+    assert r.get_json() == {"ok": True, "error": None}
+    assert player.seeks[-1] == 1490
+
+
+def test_take_over_on_air_off_air_hijacked_and_clock_skew_report(
+        env, tmp_path) -> None:
+    c, db, dj, player = env
+    make_feed(db, "showa", 3, duration=3600)
+    dj.start()
+    player.listen(1200)
+    dj.tick()
+    on_air = current_episode(db, player)
+
+    # On air: pauses speaker, returns episode, position, and server 'now'.
+    resp = c.post("/device/take_over").get_json()
+    assert resp["ok"] is True and resp["error"] is None
+    assert player.state == "PAUSED_PLAYBACK"
+    assert resp["episode"]["id"] == on_air["id"]
+    assert resp["position"] == 1200
+    assert resp["now"].endswith("Z")
+
+    # A report stamped from returned 'now' + elapsed moves the paused speaker.
+    server_now = datetime.strptime(resp["now"], "%Y-%m-%dT%H:%M:%SZ").replace(
+        tzinfo=timezone.utc)
+    later = (server_now + timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert c.post("/device/report", json=_rep(
+        on_air["id"], 1230, "progress", later)).get_json()["ok"] is True
+    assert player.seeks[-1] == 1230 and player.position == 1230
+
+    # Hijacked speaker (not our episode): refused and pauses nothing.
+    dj.play()
+    player.hijack(["spotify:track:1"])
+    player.state = "PLAYING"
+    refused = c.post("/device/take_over").get_json()
+    assert refused["ok"] is False and refused["error"]
+    assert player.state == "PLAYING"
+
+    # Off air: never touches speaker, returns head with Place (or None when empty).
+    c2, db2, _ = _raising_client(tmp_path / "takeover-off")
+    empty = c2.post("/device/take_over").get_json()
+    assert empty["ok"] is True and empty["episode"] is None and empty["position"] == 0
+    assert empty["now"].endswith("Z")
+
+    fid = make_feed(db2, "showa", 2)
+    head = db2.episodes_for_feed(fid)[-1]["id"]
+    db2.set_up_next([head])
+    db2.set_resume(head, 450, "2026-09-08T10:00:00Z")
+    off = c2.post("/device/take_over").get_json()
+    assert off["ok"] is True and off["episode"]["id"] == head
+    assert off["position"] == 450 and off["now"].endswith("Z")
+
+
+
 

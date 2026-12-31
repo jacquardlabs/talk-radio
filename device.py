@@ -295,4 +295,61 @@ def create_blueprint(db: Database, dj: DJ, cfg: Config) -> Blueprint:
                 invalidate()
             return result("Speaker unreachable")
 
+    @bp.post("/device/to_speakers")
+    def device_to_speakers():
+        """Move listening from a Device to the speakers in one request."""
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return result("JSON object required"), 400
+        try:
+            episode_id = _parse_int(body["episode_id"])
+            position = _parse_int(body["position"])
+        except (KeyError, TypeError, ValueError):
+            return result("episode_id and position (ints) required"), 400
+        at_str = None
+        if "at" in body and body["at"] is not None:
+            try:
+                parsed_at = parse_timestamp(body["at"], require_tz=True)
+            except ValueError as exc:
+                return result(f"invalid at: {exc}"), 400
+            now = datetime.now(timezone.utc)
+            at_str = format_iso_z(min(parsed_at, now))
+        if db.get_episode(episode_id) is None:
+            return result("no such episode"), 404
+        try:
+            return result(dj.to_speakers(episode_id, position, at=at_str))
+        except Exception:
+            logger.exception("device to_speakers failed")
+            invalidate = getattr(dj.get_player, "invalidate", None)
+            if invalidate:
+                invalidate()
+            return result("Speaker unreachable")
+
+    @bp.post("/device/take_over")
+    def device_take_over():
+        """Continue here: pause the speakers (if on air) and return the
+        Episode, its banked Place, and the server's UTC clock."""
+        try:
+            episode, position, now_iso, error = dj.take_over()
+        except Exception:
+            logger.exception("device take_over failed")
+            invalidate = getattr(dj.get_player, "invalidate", None)
+            if invalidate:
+                invalidate()
+            return result("Speaker unreachable")
+        if error is not None:
+            return result(error)
+        ep_dict = None
+        if episode is not None:
+            f = db.get_feed(episode["feed_id"])
+            ep_dict = episode_json(
+                episode, f["title"] if f else "",
+                f["kind"] if f else "station",
+                bool(f["is_news"]) if f else False,
+            )
+        return jsonify({
+            "ok": True, "error": None,
+            "episode": ep_dict, "position": position, "now": now_iso,
+        })
+
     return bp
