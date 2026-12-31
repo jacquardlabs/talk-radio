@@ -14,6 +14,8 @@ from flask import (Flask, Response, g, jsonify, render_template, request,
 # Python's mimetypes table predates .webmanifest; without this the manifest
 # is served as application/octet-stream and browsers ignore it
 mimetypes.add_type("application/manifest+json", ".webmanifest")
+# Nor, in the container, does it know an audiobook's extension
+mimetypes.add_type("audio/mp4", ".m4b")
 
 import audio
 import feeds as feeds_mod

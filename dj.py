@@ -153,8 +153,10 @@ class DJ:
     # ── staging ───────────────────────────────────────────────────────
     def _stage_uri(self, episode, player) -> tuple[str, str | None]:
         """Resolve (stream mode) or download (download mode) one episode.
-        Returns (playable uri, local_path or None)."""
-        if self.cfg.download_mode:
+        Returns (playable uri, local_path or None). A trusted origin is never
+        downloaded from: it is already in the house, and a book runs to hours."""
+        if (self.cfg.download_mode
+                and not audio.is_trusted_origin(episode["audio_url"])):
             filename = audio.download_episode(
                 episode["audio_url"], self.cfg.media_dir, episode["id"],
                 self.cfg.user_agent)

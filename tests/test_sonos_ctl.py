@@ -1,3 +1,7 @@
+from types import SimpleNamespace
+
+import pytest
+
 import sonos_ctl
 from config import Config
 from db import Database
@@ -100,3 +104,25 @@ def test_find_speaker_explicit_ip_unreachable_does_not_fall_back(
     monkeypatch.setattr(sonos_ctl.soco, "discover",
                         lambda timeout=5: {_FakeZone("Other Room", "10.0.0.9")})
     assert find_speaker(db, cfg) is None
+
+
+class _RecordingSoco:
+    def __init__(self) -> None:
+        self.items: list = []
+
+    def add_to_queue(self, item, position: int = 0) -> None:
+        self.items.append(item)
+
+
+@pytest.mark.parametrize("uri, mime", [
+    ("https://books.example.lan/shelf/book.m4b", "audio/mp4"),
+    ("https://x/ep.mp3", "audio/mpeg"),
+])
+def test_enqueue_declares_the_type_of_the_file(uri: str, mime: str) -> None:
+    soco_device = _RecordingSoco()
+    player = sonos_ctl.SonosPlayer(
+        SimpleNamespace(group=SimpleNamespace(coordinator=soco_device)))
+
+    player.add_to_queue(uri, "Title", "Show")
+
+    assert soco_device.items[0].resources[0].protocol_info == f"http-get:*:{mime}:*"

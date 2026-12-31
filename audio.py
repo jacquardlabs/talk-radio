@@ -5,12 +5,14 @@ from __future__ import annotations
 import ipaddress
 import os
 import socket
+from typing import Iterable
 from urllib.parse import urljoin, urlparse
 
 import requests
 
 AUDIO_MIME = {
     ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".mp4": "audio/mp4",
+    ".m4b": "audio/mp4",
     ".aac": "audio/aac", ".ogg": "audio/ogg", ".oga": "audio/ogg",
     ".opus": "audio/ogg", ".wav": "audio/wav", ".flac": "audio/flac",
 }
@@ -92,8 +94,38 @@ def _resolved_ips(host: str, port: int) -> list:
     return [ipaddress.ip_address(info[4][0].partition("%")[0]) for info in infos]
 
 
+def _origin(url: str) -> tuple[str, str, int] | None:
+    """(scheme, host, port) of an http(s) URL, the default port filled in;
+    None for anything that does not name one."""
+    try:
+        parts = urlparse(url)
+        scheme, host, port = parts.scheme.lower(), parts.hostname, parts.port
+    except ValueError:
+        return None
+    if scheme not in SAFE_SCHEMES or not host:
+        return None
+    return scheme, host, port or DEFAULT_PORTS[scheme]
+
+
+# Set once at startup from TRUSTED_ORIGINS. Module state rather than an
+# argument, so every fetch path is covered without carrying it there.
+_trusted_origins: frozenset[tuple[str, str, int]] = frozenset()
+
+
+def trust_origins(origins: Iterable[str]) -> None:
+    """Replace the set of origins allowed to resolve to a non-public address.
+    A malformed entry trusts nothing."""
+    global _trusted_origins
+    _trusted_origins = frozenset(filter(None, map(_origin, origins)))
+
+
+def is_trusted_origin(url: str) -> bool:
+    return _origin(url) in _trusted_origins
+
+
 def check_url(url: str) -> None:
-    """Raise UnsafeURL unless this names a public http(s) host.
+    """Raise UnsafeURL unless this names a public http(s) host, or a trusted
+    origin.
 
     *Every* address the name resolves to has to be public: one A record
     pointing at 127.0.0.1 is enough to make the fetch an internal one.
@@ -118,6 +150,8 @@ def check_url(url: str) -> None:
         addresses = _resolved_ips(host, port or DEFAULT_PORTS[scheme])
     except OSError as exc:
         raise UnsafeURL(f"cannot resolve {host}") from exc
+    if is_trusted_origin(url):
+        return
     for ip in addresses:
         if _is_internal(ip):
             raise UnsafeURL(f"{host} resolves to a non-public address ({ip})")

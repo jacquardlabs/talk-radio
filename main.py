@@ -5,6 +5,7 @@ import logging
 import os
 import threading
 
+import audio
 import feeds
 import sonos_ctl
 from config import Config
@@ -53,6 +54,8 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = Config.from_env()
+    # before the refresh thread, which fetches as soon as it starts
+    audio.trust_origins(cfg.trusted_origins)
     os.makedirs(cfg.data_dir, exist_ok=True)
     os.makedirs(cfg.media_dir, exist_ok=True)
     db = Database(cfg.db_path)

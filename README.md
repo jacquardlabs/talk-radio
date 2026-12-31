@@ -199,6 +199,7 @@ thumb-height; volume and *Off air* open as sheets above it:
 | `WARM_MINUTES` | `5` | how far ahead of an alarm its URLs are resolved |
 | `TZ` | — | timezone wake alarms fire in (**set this in Docker**) |
 | `USER_AGENT` | `SonosTalkRadio/1.0` | for feed/audio requests |
+| `TRUSTED_ORIGINS` | — | comma-separated origins (`https://books.example.lan`) that may resolve to a private address; scheme, host, and port must all match. Never downloaded under `DOWNLOAD_MODE` |
 | `GPODDER_USER` / `GPODDER_PASSWORD` | — | phone sync credential (see below); both unset = feature off |
 
 ## Phone sync
