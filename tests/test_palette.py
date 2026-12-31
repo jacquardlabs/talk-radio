@@ -73,3 +73,8 @@ def test_no_font_is_committed_unused(base_html):
     refs = {os.path.basename(r) for r in re.findall(r'url\("(/static/[^"]+\.woff2)"\)', base_html)}
     on_disk = {f for f in os.listdir(os.path.join(ROOT, "static", "fonts")) if f.endswith(".woff2")}
     assert on_disk - refs == set(), f"committed but unreferenced: {sorted(on_disk - refs)}"
+
+
+def test_public_sans_and_tabular_figures_configured(base_html):
+    assert 'url("/static/fonts/publicsans-normal-var.woff2")' in base_html
+    assert "font-variant-numeric: tabular-nums;" in base_html
