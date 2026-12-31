@@ -85,8 +85,9 @@ pick up from there. Play/Pause, the seek bar, back 15 and forward 30 act on
 the browser, and so does Skip (marked heard, with Undo); a phone's lock
 screen gets the same controls. The speakers win: press Play anywhere else,
 or let a wake alarm fire, and the browser pauses and hands back. *Play on the
-speakers* in the same menu hands back on purpose. Alarms always ring on the
-speakers. It plays only while the On air page is open: close the tab, or
+speakers* in the same menu hands back on purpose. A wake schedule skips its
+firing for the day if any Device reported a listen in the last 5 minutes;
+otherwise alarms ring on the speakers. It plays only while the On air page is open: close the tab, or
 follow a link to Stations or Review, and it stops, with its place saved. There
 is no offline mode.
 
@@ -311,7 +312,10 @@ cutting the wait at 08:00 from roughly 30 seconds of redirect chains to 2–3
 seconds. That pass downloads and queues nothing.
 
 Firing refreshes feeds first, so headlines published 20 minutes earlier are
-included. If the station was paused mid-episode the night before, the morning
+included. If a Device reported `progress`, `ended`, or `skip` stamped within
+the 5 minutes before a due schedule (`heard` and `start_over` do not count),
+the firing is skipped without touching the speakers or releasing a paused Book,
+and is spent for the day. Otherwise, if the station was paused mid-episode the night before, the morning
 runs fresh news → the interrupted episode at its saved position → normal
 rotation; a paused or held Book is released with its place intact so Up Next
 starts instead. If you were **already listening** (to a show or a Book) when
@@ -338,6 +342,31 @@ from:
 
     curl -X POST http://server:8080/player/sleep \
       -H 'Content-Type: application/json' -d '{"mode":"fade","minutes":30}'
+
+## Device API
+
+Unauthenticated JSON endpoints for a Device (native app or browser player)
+sharing the same Up Next, Places, and Series. Every `/device/*` response
+carries `{"ok": bool, "error": str|null}`; malformed bodies return HTTP 400
+and unknown Episode ids return HTTP 404. Timestamps are UTC ISO 8601 (`Z` or
+numeric offset, normalized to `YYYY-MM-DDTHH:MM:SSZ` and clamped to server
+now). Audio is fetched straight from each Episode's `audio_url`.
+
+Every Episode object across `/device/*` and `/api/*` carries `id`, `feed_id`,
+`show`, `title`, `kind`, `is_news`, `status`, `published_at`, `duration`,
+`description`, `image`, `chapters`, `pinned`, `story`, `failures`,
+`audio_url`, `place`, and `place_at`.
+
+| Route | Request | Response |
+|---|---|---|
+| `GET /device/snapshot` | optional `If-None-Match` | DB-only `speakers` (`{state, episode_id}`), `up_next`, `in_progress`, `series` (`[{feed_id, title, books}]`); strong `ETag` (`304` when unchanged) |
+| `GET /api/feeds` | — | DB-only `{"stations": [...]}` matching `GET /api/status` without polling Sonos |
+| `POST /device/report` | single `{episode_id, position, event, at?, duration?}` or batch `{"reports": [...]}`; `event` is `progress`, `ended`, `skip`, `heard`, or `start_over` | single `{"ok", "error"}`; batch adds `"failed": [{"index", "error"}]`; applied oldest first, newest wins |
+| `POST /device/next` | optional `{"count": N}` (default 1, capped at `QUEUE_AHEAD`) | `{"ok", "error", "episodes": [...]}`; appends Rotation picks off air, returns remaining Up Next when speakers are paused, refuses while playing |
+| `POST /device/unskip` | `{"episode_id", "position"}` | `{"ok", "error"}`; undoes an off-air skip |
+| `POST /device/up_next` | `{"action": "next"\|"last"\|"move", "episode_id", "playing_id"?, "to"?}` | `{"ok", "error"}`; edits saved Up Next silently off air or delegates on air; refuses Books |
+| `POST /device/to_speakers` | `{"episode_id", "position", "at"?}` | `{"ok", "error"}`; banks carried Place (newest wins) and moves playback to the speakers |
+| `POST /device/take_over` | — | `{"ok", "error", "episode", "position", "now"}`; pauses on-air speakers or returns off-air Up Next head |
 
 ## Usage log
 
@@ -366,7 +395,7 @@ ones above have no page. To see the last 30 days, most frequent first:
     .venv/bin/pip install -r requirements-dev.txt
     .venv/bin/python -m pytest
 
-826 tests, no network and no speaker required: Sonos is faked at the
+891 tests, no network and no speaker required: Sonos is faked at the
 `sonos_ctl` seam (`tests/fake_player.py`) and feeds come from fixtures.
 
 `python tools/check_contrast.py` holds light and dark to the contrast the
@@ -382,7 +411,7 @@ from a live instance, nothing clicked. First run on a new machine needs
 `main.py` starts two threads — the DJ tick loop and the feed refresher — plus
 Flask. `dj.py` holds the programming rules, `db.py` all SQLite access,
 `feeds.py` RSS ingest, `audio.py` URL resolution, `sonos_ctl.py` the speaker
-adapter, `web.py` the routes. Design notes for each feature live in
+adapter, `device.py` the device sync routes, `web.py` the dashboard routes. Design notes for each feature live in
 `docs/design/`.
 
 The look is one token set: the `:root` block in `templates/base.html` is
