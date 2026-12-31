@@ -574,7 +574,7 @@ function renderPage(raw) {
     const npDate = pubDate(np.published_at);
     // rewritten only on change: the 5s poll would otherwise replace the
     // link under a finger or a keyboard focus
-    const label = `<span class="np-show">${showLink(np.feed_id, np.show)}</span>` +
+    const label = `<span class="np-show">${showLink(np.feed_id, np.show, np.kind)}</span>` +
       (npDate ? `<span class="np-date">${np.is_news ? '<span class="pri">News</span>, ' : ""}${npDate}</span>` : "");
     if ($("np-label").innerHTML !== label) $("np-label").innerHTML = label;
     setDeckTitle(np.title);

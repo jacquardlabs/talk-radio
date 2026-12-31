@@ -277,6 +277,7 @@ label.chk input { accent-color: var(--ink); width: 18px; height: 18px; }
   <nav class="nav" aria-label="Pages">
     <a class="navlink{{ ' live' if request.path == '/' else '' }}" href="/"{% if request.path == '/' %} aria-current="page"{% endif %}>On air</a>
     <a class="navlink{{ ' live' if request.path.startswith('/stations') else '' }}" href="/stations"{% if request.path.startswith('/stations') %} aria-current="page"{% endif %}>Stations</a>
+    <a class="navlink{{ ' live' if request.path.startswith('/books') else '' }}" href="/books"{% if request.path.startswith('/books') %} aria-current="page"{% endif %}>Books</a>
     <a class="navlink{{ ' live' if request.path.startswith('/settings') else '' }}" href="/settings"{% if request.path.startswith('/settings') %} aria-current="page"{% endif %}>Review<span class="n" id="nav-review" hidden></span></a>
   </nav>
   <button type="button" class="modebtn" id="btn-mode"></button>
@@ -327,9 +328,10 @@ const CHEVRON = '<svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></sv
 
 // A show's name, wherever it appears, opens that show's station sheet:
 // "more of this" should not mean finding its tile by hand.
-function showLink(feedId, show) {
+function showLink(feedId, show, kind) {
   if (feedId == null) return esc(show);
-  return `<a class="showlink" href="/stations#feed-${feedId}">${esc(show)}</a>`;
+  const base = kind === "series" ? "/books" : "/stations";
+  return `<a class="showlink" href="${base}#feed-${feedId}">${esc(show)}</a>`;
 }
 
 // opts.clamp shows two lines at rest and the caret opens the rest: for

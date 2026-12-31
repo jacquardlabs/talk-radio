@@ -245,7 +245,11 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
 
     @app.get("/stations")
     def stations_page():
-        return render_template("stations.html")
+        return render_template("stations.html", page_kind="station")
+
+    @app.get("/books")
+    def books_page():
+        return render_template("stations.html", page_kind="series")
 
     @app.get("/settings")
     def settings_page():
