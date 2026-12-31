@@ -2396,8 +2396,12 @@ class DJ:
                     logger.info("wake: leaving playback where it is")
                     return True
                 logger.warning("wake: the regroup stopped playback — rebuilding")
+                book = self._book_on_air()
+                if book is not None and book["id"] == interrupted:
+                    self._play_book(player, book)
+                    return True
         # Nothing playing: a full restart, from silence or from a paused
-        # episode. The queue is rebuilt around the news rather than having it
+        # episode (or a paused or held Book, which start() releases first). The queue is rebuilt around the news rather than having it
         # inserted, because insertion can only slot news in *behind* the
         # current track — second, not first — and an alarm that turns the
         # radio on has no reason to lead with anything else.
