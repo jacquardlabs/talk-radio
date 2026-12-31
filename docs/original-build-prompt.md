@@ -2,7 +2,7 @@
 
 > **Historical brief, kept for the record.** This is the spec the app was
 > built from, not a statement of how it behaves today. Shipped behavior has
-> moved past it in places — *Queue series* appends a whole multi-part story
+> moved past it in places — *Queue story* appends a whole multi-part story
 > back-to-back, and a show can be set to draw at random instead of
 > oldest-first — so the rules below marked "non-negotiable" are the original
 > ones, not the current ones. Where this document and the running app

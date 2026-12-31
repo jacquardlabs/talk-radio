@@ -1238,7 +1238,7 @@ class DJ:
                             total: int | None, at: str | None = None) -> None:
         """Apply a playback report from an external client (the gpodder sync
         API) through the same functions the DJ itself uses for a Sonos
-        listen, so rotation's no-repeat guard and the in_order/arc logic
+        listen, so rotation's no-repeat guard and the in_order/story logic
         honor it exactly as if it had played here.
 
         Only a 'play' action reaches this — see gpodder.py, which maps
@@ -1672,33 +1672,33 @@ class DJ:
             logger.info("refresh: re-rolled %d of %d", len(drop), len(saved))
             return None
 
-    def arc_parts(self, episode) -> list:
+    def story_parts(self, episode) -> list:
         """Every still-unheard part of the multi-part story this episode
         belongs to, oldest first. Empty when the title carries no part marker.
 
         Unheard means 'new' or 'queued' — a part already sitting in Up Next
-        still belongs to the story, and queueing the series just moves it into
+        still belongs to the story, and queueing the story just moves it into
         line. Includes the given episode whatever its status, since asking for
-        the series off a part you have already heard should still queue the
+        the story off a part you have already heard should still queue the
         rest, but no other played part, so replaying part 3 doesn't drag parts
         1 and 2 back out of the archive.
 
-        Grouped by series_key, which keeps the whole title: truncating at the
+        Grouped by story_key, which keeps the whole title: truncating at the
         first separator would collapse every "SYMHC Classics: …" episode into
-        one sixteen-part arc."""
-        key = feeds.series_key(episode["title"])
+        one sixteen-part story."""
+        key = feeds.story_key(episode["title"])
         if key is None:
             return []
         parts = [ep for ep in self.db.episodes_for_feed(episode["feed_id"])
-                 if feeds.series_key(ep["title"]) == key
+                 if feeds.story_key(ep["title"]) == key
                  and (ep["status"] in ("new", "queued")
                       or ep["id"] == episode["id"])]
         return sorted(parts, key=lambda ep: (ep["published_at"], ep["id"]))
 
-    def queue_arc(self, episode_id: int) -> str | None:
+    def queue_story(self, episode_id: int) -> str | None:
         """Append a whole multi-part story to Up Next, in order.
 
-        The rotation's arc guard offered as a deliberate action. Resolving is
+        The rotation's story guard offered as a deliberate action. Resolving is
         done off the lock and all at once: every part costs a network round
         trip with a 20-second timeout, and the lock serialises tick() along
         with every transport control the dashboard can send, so five parts
@@ -1708,9 +1708,9 @@ class DJ:
             episode = self.db.get_episode(episode_id)
             if episode is None:
                 return "no such episode"
-            parts = self.arc_parts(episode)
+            parts = self.story_parts(episode)
             if not parts:
-                return "That episode isn't part of a series"
+                return "That episode isn't part of a story"
             if self.db.kv_get("dj_state") != "playing":
                 error = self.start()
                 if error == self._NO_SPEAKER:
@@ -1722,7 +1722,7 @@ class DJ:
             try:
                 _, matches, cur_idx, _cur = self._match_queue(player)
             except Exception:
-                logger.exception("queue_arc: cannot read the queue")
+                logger.exception("queue_story: cannot read the queue")
                 self._invalidate_player()
                 return "Speaker unreachable"
             # A part on air right now is already where it should be. Appending
@@ -1742,7 +1742,7 @@ class DJ:
             try:
                 queue, _matches, cur_idx, _cur = self._match_queue(player)
                 # Drop any copy already sitting in Up Next before appending, so
-                # queueing a series a listener half-queued moves those parts
+                # queueing a story a listener half-queued moves those parts
                 # into line rather than doubling them.
                 for idx in range(len(queue) - 1, -1, -1):
                     if idx != cur_idx and any(audio.uris_match(queue[idx], uri)
@@ -1751,10 +1751,10 @@ class DJ:
                 for ep, uri, local_path in staged:
                     self._enqueue(player, ep, None, (uri, local_path))
             except Exception:
-                logger.exception("queue_arc: could not stage the series")
+                logger.exception("queue_story: could not stage the story")
                 self._invalidate_player()
-                return "Could not queue that series"
-        logger.info("queued %d of a %d-part series from episode %s",
+                return "Could not queue that story"
+        logger.info("queued %d of a %d-part story from episode %s",
                     len(staged), len(parts), episode_id)
         return None
 

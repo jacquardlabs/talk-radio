@@ -154,7 +154,7 @@ thumb-height; volume and *Off air* open as sheets above it:
    regardless of status, and turn the station on air if it is off. Fresh news
    still outranks them: within 15 seconds it takes the slot after the current
    track, ahead of anything you placed there. An episode
-   whose title carries a part marker also offers *Queue series* — every
+   whose title carries a part marker also offers *Queue story* — every
    unheard part of that story, appended in order. The search box above the
    shelves narrows the stations and lists matching episodes from every
    station; when nothing in the library matches, it hands the words to the

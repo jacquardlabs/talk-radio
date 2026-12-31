@@ -913,32 +913,32 @@ class TestPlaybackVerification:
         assert row["failure_count"] == 0
 
 
-# ── queue a whole series ──────────────────────────────────────────────
+# ── queue a whole story ───────────────────────────────────────────────
 
-def make_arc_feed(db: Database) -> int:
+def make_story_feed(db: Database) -> int:
     """A feed carrying one three-part story plus two standalone episodes."""
-    fid = db.add_feed("https://arc/rss", "Arc Show", None, False)
+    fid = db.add_feed("https://story/rss", "Story Show", None, False)
     titles = ["The Bronze Age Collapse (Part One)", "A Standalone Episode",
               "The Bronze Age Collapse (Part Two)", "Another Standalone",
               "The Bronze Age Collapse (Part Three)"]
     for i, title in enumerate(titles, start=1):
-        db.insert_episode(fid, f"g-arc-{i}", title, f"https://cdn/arc/{i}.mp3",
+        db.insert_episode(fid, f"g-story-{i}", title, f"https://cdn/story/{i}.mp3",
                           iso(NOW - timedelta(hours=20 - i)))
     return fid
 
 
-class TestQueueArc:
-    """Queue series: a story's unheard parts appended to Up Next on one tap,
+class TestQueueStory:
+    """Queue story: a story's unheard parts appended to Up Next on one tap,
     in published order."""
 
     def test_queues_every_part_in_published_order(self, db, cfg, player, dj) -> None:
-        make_arc_feed(db)
+        make_story_feed(db)
         make_feed(db, "showa", 5)
         dj.start()
         part_two = next(e for e in db.episodes_for_feed(1)
                         if "Part Two" in e["title"])
 
-        assert dj.queue_arc(part_two["id"]) is None
+        assert dj.queue_story(part_two["id"]) is None
 
         # Every part present exactly once, in published order, however the
         # rotation had scattered them beforehand. Asserted this way rather than
@@ -946,37 +946,37 @@ class TestQueueArc:
         # part already on air is deliberately left where it is.
         staged = uris_of(player)
         for n in (1, 3, 5):
-            assert staged.count(f"https://cdn/arc/{n}.mp3") == 1, "moved, not copied"
-        positions = [staged.index(f"https://cdn/arc/{n}.mp3") for n in (1, 3, 5)]
+            assert staged.count(f"https://cdn/story/{n}.mp3") == 1, "moved, not copied"
+        positions = [staged.index(f"https://cdn/story/{n}.mp3") for n in (1, 3, 5)]
         assert positions == sorted(positions), "parts must stay in published order"
 
     def test_a_part_already_on_air_is_not_queued_again(
             self, db, cfg, player, dj) -> None:
         """"last" has no transport step to retire the needle's own slot, so
         appending the playing part would leave two queue rows for one episode."""
-        make_arc_feed(db)
+        make_story_feed(db)
         dj.start()
-        player.advance_to(player.queue_uris().index("https://cdn/arc/1.mp3"))
+        player.advance_to(player.queue_uris().index("https://cdn/story/1.mp3"))
         part_one = next(e for e in db.episodes_for_feed(1)
                         if "Part One" in e["title"])
 
-        assert dj.queue_arc(part_one["id"]) is None
+        assert dj.queue_story(part_one["id"]) is None
 
-        assert player.queue_uris().count("https://cdn/arc/1.mp3") == 1
-        assert player.queue[player.index]["uri"] == "https://cdn/arc/1.mp3"
+        assert player.queue_uris().count("https://cdn/story/1.mp3") == 1
+        assert player.queue[player.index]["uri"] == "https://cdn/story/1.mp3"
 
     def test_refuses_an_episode_with_no_part_marker(self, db, cfg, player, dj) -> None:
-        make_arc_feed(db)
+        make_story_feed(db)
         dj.start()
         standalone = next(e for e in db.episodes_for_feed(1)
                           if e["title"] == "A Standalone Episode")
 
-        assert "series" in dj.queue_arc(standalone["id"]).lower()
+        assert "story" in dj.queue_story(standalone["id"]).lower()
 
     def test_already_heard_parts_are_not_dragged_back(self, db, cfg, player, dj) -> None:
-        """Asking for the series off part two, having heard part one, queues
+        """Asking for the story off part two, having heard part one, queues
         what is left — not the whole story again."""
-        make_arc_feed(db)
+        make_story_feed(db)
         rows = {e["title"]: e for e in db.episodes_for_feed(1)}
         db.mark_played(rows["The Bronze Age Collapse (Part One)"]["id"],
                        "2026-01-01T00:00:00Z")
@@ -984,7 +984,7 @@ class TestQueueArc:
         dj.start()
 
         part_two = rows["The Bronze Age Collapse (Part Two)"]
-        parts = dj.arc_parts(db.get_episode(part_two["id"]))
+        parts = dj.story_parts(db.get_episode(part_two["id"]))
 
         assert [p["title"] for p in parts] == [
             "The Bronze Age Collapse (Part Two)",
@@ -992,12 +992,12 @@ class TestQueueArc:
 
     def test_the_chosen_episode_is_included_even_if_already_played(
             self, db, cfg, player, dj) -> None:
-        make_arc_feed(db)
+        make_story_feed(db)
         rows = {e["title"]: e for e in db.episodes_for_feed(1)}
         heard = rows["The Bronze Age Collapse (Part One)"]
         db.mark_played(heard["id"], "2026-01-01T00:00:00Z")
 
-        parts = dj.arc_parts(db.get_episode(heard["id"]))
+        parts = dj.story_parts(db.get_episode(heard["id"]))
 
         assert [p["title"] for p in parts] == [
             "The Bronze Age Collapse (Part One)",
@@ -1049,7 +1049,7 @@ class TestQueueArc:
         import audio
         import threading
 
-        make_arc_feed(db)
+        make_story_feed(db)
         dj.start()
         blocked = []
 
@@ -1072,7 +1072,7 @@ class TestQueueArc:
         part_one = next(e for e in db.episodes_for_feed(1)
                         if "Part One" in e["title"])
 
-        assert dj.queue_arc(part_one["id"]) is None
+        assert dj.queue_story(part_one["id"]) is None
 
         assert blocked, "expected the parts to be resolved"
         assert not any(blocked), "the lock was held across a network resolve"

@@ -11,7 +11,7 @@ its own; the blueprint functions below do I/O only and call into dj.py for
 every write, the same functions the DJ itself uses for a Sonos listen. See
 PRODUCT.md's Up Next ladder and db.py's own "no raw status UPDATEs anywhere
 else" rule: a remote report has to land through those or rotation's
-no-repeat guard and in_order/arc logic won't see it.
+no-repeat guard and in_order/story logic won't see it.
 
 Verified against AntennaPod's own source (net/sync/service*), not assumed:
 - Only PLAY is ever acted on inbound; NEW/DOWNLOAD/DELETE are no-ops there

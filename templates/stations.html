@@ -282,8 +282,8 @@ function epMenu(e) {
       ? `<button type="button" data-episode="${e.id}/play_next">Play next <i>after what's on</i></button>` : "") +
     `<button type="button" data-episode="${e.id}/play_now">Play now <i>interrupts what's on</i></button>` +
     `<button type="button" data-episode="${e.id}/play_last">Play last <i>end of Up next</i></button>` +
-    (e.arc
-      ? `<button type="button" data-episode="${e.id}/queue_arc">Queue series <i>every part, in order</i></button>` : "") +
+    (e.story
+      ? `<button type="button" data-episode="${e.id}/queue_arc">Queue story <i>every part, in order</i></button>` : "") +
     (e.status === "new"
       ? `<button type="button" data-episode="${e.id}/unrelease">Archive <i>won't play unless you add it back</i></button>` : "") +
     (e.status === "new" || e.status === "skipped"

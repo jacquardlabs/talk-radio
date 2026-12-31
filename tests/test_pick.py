@@ -42,14 +42,14 @@ def test_remembers_last_feed(db: Database) -> None:
     assert db.kv_get("last_feed_id") == str(a)
 
 
-def test_series_parts_come_in_order_across_picks(db: Database) -> None:
-    a = _feed_with_eps(db, "series", 3)
+def test_story_parts_come_in_order_across_picks(db: Database) -> None:
+    a = _feed_with_eps(db, "story", 3)
     order = []
     for _ in range(3):
         ep = pick_next(db)
         order.append(ep["guid"])
         db.mark_queued(ep["id"], ep["audio_url"])  # consume it
-    assert order == ["g-series-1", "g-series-2", "g-series-3"]
+    assert order == ["g-story-1", "g-story-2", "g-story-3"]
 
 
 def test_pick_next_never_picks_rotation_disabled_category(db: Database) -> None:

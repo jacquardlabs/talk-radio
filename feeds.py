@@ -107,7 +107,7 @@ def html_to_text(raw: str | None, limit: int = EPISODE_DESCRIPTION_MAX) -> str |
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return _truncate(text, limit) or None
 
-# ── series detection ─────────────────────────────────────────────────
+# ── story detection ──────────────────────────────────────────────────
 # Leading episode numbering is show-level info ("437. ", "Show 66 - ",
 # "10.91- "): stripped, but never counts as a part marker.
 _LEADING_NUM_RE = re.compile(
@@ -146,13 +146,13 @@ def _tidy(text: str) -> str | None:
     return re.sub(r"\s+", " ", text).strip(" \t-–—:.,!?'\"()").lower() or None
 
 
-def series_key(title: str) -> str | None:
+def story_key(title: str) -> str | None:
     """Strict grouping key: the whole title minus its part marker.
 
     Truncating at the first separator would be wrong, because plenty of shows
     lead with a banner rather than the story — "SYMHC Classics: Palmer Raids
     Pt. 1" would truncate to "symhc classics", collapsing sixteen unrelated
-    stories into one arc. Keeping the full title
+    stories into one. Keeping the full title
     separates them ("symhc classics: palmer raids" against "symhc classics:
     irish famine") while still matching real siblings, whose titles differ
     only by the marker."""

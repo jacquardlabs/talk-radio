@@ -98,10 +98,10 @@ def _episode_json(e, feed_title: str) -> dict:
             "status": e["status"], "show": feed_title, "feed_id": e["feed_id"],
             "pinned": bool(e["pinned"]),
             # Non-null means the title carries a part marker, so the client
-            # knows to offer "Queue series" without having to reimplement the
-            # parsing in JavaScript. series_key, matching what the action
+            # knows to offer "Queue story" without having to reimplement the
+            # parsing in JavaScript. story_key, matching what the action
             # actually groups on.
-            "arc": feeds_mod.series_key(e["title"]),
+            "story": feeds_mod.story_key(e["title"]),
             "failures": e["failure_count"],
             "duration": e["duration_seconds"],
             "description": e["description"]}
@@ -677,20 +677,20 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         return call_player(dj.refresh_queue)
 
     @app.post("/episodes/<int:episode_id>/queue_arc")
-    def queue_arc(episode_id: int):
+    def queue_story(episode_id: int):
         if db.get_episode(episode_id) is None:
             return result("no such episode"), 404
-        return call_player(lambda: dj.queue_arc(episode_id))
+        return call_player(lambda: dj.queue_story(episode_id))
 
     @app.get("/api/episodes/<int:episode_id>/arc")
-    def api_episode_arc(episode_id: int):
-        """What "Queue series" would enqueue, so the button can name the count
+    def api_episode_story(episode_id: int):
+        """What "Queue story" would enqueue, so the button can name the count
         before the user commits to it."""
         episode = db.get_episode(episode_id)
         if episode is None:
             return jsonify({"error": "no such episode"}), 404
         feed = db.get_feed(episode["feed_id"])
-        parts = dj.arc_parts(episode)
+        parts = dj.story_parts(episode)
         return jsonify({"parts": [_episode_json(e, feed["title"] if feed else "")
                                   for e in parts]})
 

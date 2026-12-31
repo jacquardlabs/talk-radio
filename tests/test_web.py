@@ -950,12 +950,12 @@ def test_stream_upstream_failure_is_502_not_500(client, monkeypatch) -> None:
     assert resp.get_json()["ok"] is False
 
 
-# ── shortlist and series routes ───────────────────────────────────────
+# ── shortlist and story routes ────────────────────────────────────────
 
 def _feed_with(db: Database, titles: list[str]) -> int:
-    fid = db.add_feed("https://arc/rss", "Arc Show", None, False)
+    fid = db.add_feed("https://story/rss", "Story Show", None, False)
     for i, t in enumerate(titles, start=1):
-        db.insert_episode(fid, f"g-{i}", t, f"https://cdn/arc/{i}.mp3",
+        db.insert_episode(fid, f"g-{i}", t, f"https://cdn/story/{i}.mp3",
                           f"2020-01-0{i}T00:00:00Z")
     return fid
 
@@ -989,8 +989,8 @@ def test_pin_route_404s_on_unknown_episode(client) -> None:
     assert c.post("/episodes/999999/pin").status_code == 404
 
 
-def test_episode_json_exposes_pin_and_series(client) -> None:
-    """The client shows "Queue series" only where there is one, so the arc key
+def test_episode_json_exposes_pin_and_story(client) -> None:
+    """The client shows "Queue story" only where there is one, so the story key
     has to travel with the row rather than being reimplemented in JavaScript."""
     c, db, _ = client
     fid = _feed_with(db, ["The Siege (Part One)", "Solo Episode"])
@@ -998,13 +998,13 @@ def test_episode_json_exposes_pin_and_series(client) -> None:
     rows = c.get(f"/api/feeds/{fid}/episodes").get_json()["episodes"]
     by_title = {r["title"]: r for r in rows}
 
-    assert by_title["The Siege (Part One)"]["arc"]
-    assert by_title["Solo Episode"]["arc"] is None
+    assert by_title["The Siege (Part One)"]["story"]
+    assert by_title["Solo Episode"]["story"] is None
     assert by_title["Solo Episode"]["pinned"] is False
     assert by_title["Solo Episode"]["failures"] == 0
 
 
-def test_arc_preview_route_lists_the_parts(client) -> None:
+def test_story_preview_route_lists_the_parts(client) -> None:
     c, db, _ = client
     fid = _feed_with(db, ["The Siege (Part One)", "Solo Episode",
                           "The Siege (Part Two)"])
@@ -1017,7 +1017,7 @@ def test_arc_preview_route_lists_the_parts(client) -> None:
                                            "The Siege (Part Two)"]
 
 
-def test_queue_arc_route_queues_the_series(client) -> None:
+def test_queue_story_route_queues_the_story(client) -> None:
     c, db, player = client
     fid = _feed_with(db, ["The Siege (Part One)", "The Siege (Part Two)"])
     part_one = next(e for e in db.episodes_for_feed(fid)
@@ -1025,11 +1025,11 @@ def test_queue_arc_route_queues_the_series(client) -> None:
 
     assert c.post(f"/episodes/{part_one['id']}/queue_arc").get_json()["ok"] is True
 
-    assert player.queue_uris()[-2:] == ["https://cdn/arc/1.mp3",
-                                        "https://cdn/arc/2.mp3"]
+    assert player.queue_uris()[-2:] == ["https://cdn/story/1.mp3",
+                                        "https://cdn/story/2.mp3"]
 
 
-def test_queue_arc_route_reports_a_standalone_episode(client) -> None:
+def test_queue_story_route_reports_a_standalone_episode(client) -> None:
     c, db, _ = client
     fid = _feed_with(db, ["Solo Episode"])
     solo = db.oldest_new_for_feed(fid)
@@ -1037,7 +1037,7 @@ def test_queue_arc_route_reports_a_standalone_episode(client) -> None:
     body = c.post(f"/episodes/{solo['id']}/queue_arc").get_json()
 
     assert body["ok"] is False
-    assert "series" in body["error"].lower()
+    assert "story" in body["error"].lower()
 
 
 def test_status_reports_failures(client) -> None:
