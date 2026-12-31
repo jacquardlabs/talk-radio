@@ -1564,4 +1564,37 @@ def test_books_tab_is_separate_from_stations(no_sonos_client) -> None:
     )
 
 
+def test_browser_handoff_uses_take_over_and_to_speakers_for_books(client) -> None:
+    """Play on this device / Play on speakers must hand off the active Book via
+    /device/take_over and /device/to_speakers rather than falling back to Up Next,
+    and deviceWatch must not yield while the speaker sits paused after take_over."""
+    c, db, player = client
+    series, show = _series_and_show(db)
+    book = db.episodes_for_feed(series)[0]["id"]
+    news_fid = db.add_feed("https://news/rss", "News", None, is_news=True)
+    db.insert_episode(news_fid, "n1", "Headline", "https://cdn/news/1.mp3",
+                      "2026-01-01T00:00:00Z")
+
+    assert c.post(f"/episodes/{book}/play_now").get_json()["ok"] is True
+    player.position = 420
+
+    taken = c.post("/device/take_over", json={}).get_json()
+    assert taken["ok"] is True
+    assert taken["episode"]["id"] == book
+    assert taken["episode"]["kind"] == "series"
+    assert taken["position"] == 420
+    assert player.transport_state() == "PAUSED_PLAYBACK"
+
+    back = c.post("/device/to_speakers", json={"episode_id": book, "position": 510}).get_json()
+    assert back["ok"] is True
+    assert player.transport_state() == "PLAYING"
+    assert player.position == 510
+
+    board_body = c.get("/").data
+    assert b'post("/device/take_over", {})' in _js_function(board_body, b"playHere")
+    assert b'post("/device/to_speakers"' in _js_function(board_body, b"playOnSpeakers")
+    assert b"!isPlaying(s)" in _js_function(board_body, b"deviceWatch")
+
+
+
 

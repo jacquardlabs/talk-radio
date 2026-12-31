@@ -1085,32 +1085,59 @@ async function deviceAdvance() {
   return next;
 }
 
+function deviceEntryFromApi(ep) {
+  return {
+    episode_id: ep.id,
+    feed_id: ep.feed_id,
+    show: ep.show,
+    title: ep.title,
+    kind: ep.kind,
+    is_news: !!ep.is_news,
+    published_at: ep.published_at,
+    duration: ep.duration,
+    description: ep.description,
+    image_url: ep.image,
+    resume: ep.place,
+  };
+}
+
 async function playHere() {
   audio.src = SILENCE;
   audio.play().catch(() => {});
   closeFlaps(null);
-  // Off air the normal way, which banks Up Next and the place in it. Only
-  // when on air: off air there is nothing to bank, and the list stands.
-  if (rawStatus && rawStatus.dj_state === "playing") {
-    if (!await post("/player/stop", {})) return;
-  } else await poll();
+  // Take over through the Device API so whatever is on air — including a Book,
+  // which never appears in Up Next — pauses on the speaker and continues here
+  // at its banked Place.
+  const res = await post("/device/take_over", {});
+  if (!res) return;
   device.on = true;
   device.since = performance.now();
   device.gone.clear();
   track("device");
-  if (!await deviceAdvance()) device.on = false;
+  if (res.episode) {
+    const entry = deviceEntryFromApi(res.episode);
+    const startAt = res.position != null ? Math.max(0, res.position - 10) : null;
+    devicePlay(entry, startAt);
+  } else if (!await deviceAdvance()) {
+    device.on = false;
+  }
   lastSpeakerSig = "";
   renderPage(rawStatus);
 }
 
-// Back to the speakers: stop here, bank the place, and go on air, where
-// start() resumes the head of Up Next from what was just reported.
+// Back to the speakers: hand the current Episode or Book and its Place to the
+// speakers in one call so Books resume on air instead of falling back to Up Next.
 async function playOnSpeakers(btn) {
-  const entry = device.entry, at = audio.currentTime;
+  const entry = device.entry;
+  const at = entry && device.pendingId === entry.episode_id
+    ? (device.seekTo || 0) : (audio.currentTime || 0);
   deviceRelease();
   closeFlaps(null);
-  if (entry) await deviceReport(entry, "progress", at);
-  await post("/player/play", {}, btn);
+  if (entry) {
+    await post("/device/to_speakers", { episode_id: entry.episode_id, position: Math.floor(at) }, btn);
+  } else {
+    await post("/player/play", {}, btn);
+  }
 }
 
 // Stand this device down without reporting anything further.
@@ -1125,9 +1152,10 @@ function deviceRelease() {
 }
 
 // The speakers win: a poll sent after this device took over that finds the
-// station on air means someone pressed Play, or an alarm went off.
+// speakers actively playing means someone pressed Play, or an alarm went off.
+// A paused speaker (left by /device/take_over) stays yielded to this device.
 function deviceWatch(s) {
-  if (!device.on || s.dj_state !== "playing" || statusAt < device.since) return;
+  if (!device.on || s.dj_state !== "playing" || !isPlaying(s) || statusAt < device.since) return;
   const entry = device.entry, at = audio.currentTime;
   deviceRelease();
   if (entry) deviceReport(entry, "progress", at);
