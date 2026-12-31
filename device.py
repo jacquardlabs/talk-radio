@@ -208,9 +208,39 @@ def create_blueprint(db: Database, dj: DJ, cfg: Config) -> Blueprint:
                               at=at_str, duration=duration)
         return result()
 
+    def _serialize_episodes(episodes: list) -> list[dict]:
+        feeds_by_id = {f["id"]: f for f in db.list_feeds()}
+        out = []
+        for ep in episodes:
+            f = feeds_by_id.get(ep["feed_id"])
+            out.append(episode_json(
+                ep, f["title"] if f else "",
+                f["kind"] if f else "station",
+                bool(f["is_news"]) if f else False,
+            ))
+        return out
+
     @bp.post("/device/next")
     def device_next():
-        return result(dj.queue_rotation_pick())
+        body = request.get_json(silent=True)
+        if body is None:
+            count = 1
+        elif not isinstance(body, dict):
+            return result("JSON object required"), 400
+        elif "count" in body and body["count"] is not None:
+            try:
+                count = _parse_int(body["count"])
+            except (TypeError, ValueError):
+                return result("count must be a positive integer"), 400
+            if count < 1:
+                return result("count must be a positive integer"), 400
+        else:
+            count = 1
+        episodes, error = dj.next_for_device(count)
+        if error is not None:
+            return jsonify({"ok": False, "error": error, "episodes": []})
+        return jsonify({"ok": True, "error": None,
+                        "episodes": _serialize_episodes(episodes)})
 
     @bp.post("/device/unskip")
     def device_unskip():

@@ -1689,22 +1689,61 @@ class DJ:
         current = matches[cur_idx] if cur_idx < len(matches) else None
         return current is not None and current["id"] == episode_id
 
-    def queue_rotation_pick(self) -> str | None:
-        """Add the rotation's next pick to the end of the saved Up Next, for
-        a browser playing it off air: with Sonos off there is no _top_up to
-        keep the list from running dry. Rung 6 of the ladder, the same pick
-        a top-up makes, and claimed the way _claim_batch claims one, so the
-        next ask cannot hand back the same episode. On air the speaker's own
-        top-up owns the list, so this declines."""
+    def next_for_device(self, count: int = 1) -> tuple[list, str | None]:
+        """Hand a Device more Episodes to play, capped at queue_ahead.
+
+        Off air: appends up to `count` Rotation picks (never a Book) to the
+        saved Up Next and returns them.
+        Speakers paused: picks nothing new; returns the Episodes behind the
+        paused needle (or the saved Up Next when paused on a Book).
+        Speakers playing: refused."""
+        limit = max(1, min(int(count), self.cfg.queue_ahead))
         with self._lock:
             if self.db.kv_get("dj_state") == "playing":
-                return "The speakers have the station"
-            episode = pick_next(self.db, retry_cutoff_iso(self._RETRY_COOLDOWN_MINUTES))
-            if episode is None:
-                return "Nothing to play — add a station first"
-            self.db.mark_queued(episode["id"], None)
-            self.db.set_up_next(self.db.up_next_order() + [episode["id"]])
-            return None
+                player = self.get_player()
+                playing = (not self._is_paused()
+                           or (player is not None and self._transport_live(player)))
+                if playing:
+                    return [], "The speakers have the station"
+                if self._book_on_air() is not None:
+                    return [ep for ep in self._waiting() if not self._is_book(ep)], None
+                if player is not None:
+                    try:
+                        _, matches, cur_idx, _cur = self._match_queue(player)
+                        current_id = (matches[cur_idx]["id"]
+                                      if cur_idx < len(matches) and matches[cur_idx] is not None
+                                      else None)
+                        behind = [m for m in matches[cur_idx + 1:]
+                                  if m is not None and not self._is_book(m)]
+                        seen = {ep["id"] for ep in behind}
+                        tail = [ep for ep in self._waiting()
+                                if ep["id"] not in seen
+                                and ep["id"] != current_id
+                                and not self._is_book(ep)]
+                        return behind + tail, None
+                    except Exception:
+                        logger.exception("device next: cannot read paused speaker")
+                        self._invalidate_player()
+                rid = self.db.kv_get("resume_episode_id")
+                return [ep for ep in self._waiting()
+                        if not self._is_book(ep) and str(ep["id"]) != rid], None
+            cutoff = retry_cutoff_iso(self._RETRY_COOLDOWN_MINUTES)
+            picked_ids: list[int] = []
+            for _ in range(limit):
+                episode = pick_next(self.db, cutoff)
+                if episode is None:
+                    break
+                self.db.mark_queued(episode["id"], None)
+                picked_ids.append(int(episode["id"]))
+            if not picked_ids:
+                return [], "Nothing to play — add a station first"
+            self.db.set_up_next(self.db.up_next_order() + picked_ids)
+            return self.db.episodes_by_ids(picked_ids), None
+
+    def queue_rotation_pick(self) -> str | None:
+        """Add the rotation's next pick to the end of the saved Up Next."""
+        _, error = self.next_for_device(1)
+        return error
 
     def unskip_on_device(self, episode_id: int, position: int) -> str | None:
         """Undo a Skip a browser made off air: back in rotation, at its place,

@@ -1786,6 +1786,18 @@ class TestPlayOnThisDevice:
         assert dj.queue_rotation_pick() is not None
         assert db.up_next_order() == before
 
+    def test_paused_speakers_hand_out_remaining_up_next_without_picking(
+            self, db, cfg, player, dj) -> None:
+        make_feed(db, "showa", 4)
+        dj.start()
+        dj.tick()
+        dj.pause()
+        order = db.up_next_order()
+        episodes, err = dj.next_for_device(3)
+        assert err is None
+        assert [e["id"] for e in episodes] == order[1:]
+        assert db.up_next_order() == order
+
     def test_reports_and_picks_off_air_never_ask_for_the_speaker(
             self, db, cfg) -> None:
         """Wake schedules stay Sonos-only; the browser's path never reaches

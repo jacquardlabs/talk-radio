@@ -688,3 +688,97 @@ def test_api_feeds_is_db_only_and_matches_api_status_stations(env, tmp_path) -> 
     r = c2.get("/api/feeds")
     assert r.status_code == 200 and len(r.get_json()["stations"]) == 1
 
+
+# ── several picks & playing on from a paused speaker ──────────────────
+def test_device_next_picks_count_episodes_in_order_and_caps_at_queue_depth(
+        env) -> None:
+    c, db, dj, _ = env
+    make_feed(db, "showa", 15)
+    make_feed(db, "showb", 15)
+
+    resp = c.post("/device/next", json={"count": 3})
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["ok"] is True and body["error"] is None
+    ids = [e["id"] for e in body["episodes"]]
+    assert len(ids) == 3 and len(set(ids)) == 3
+    assert db.up_next_order() == ids
+    assert all(e["audio_url"].startswith("https://cdn/") for e in body["episodes"])
+
+    # Requests larger than queue_ahead are capped at queue_ahead.
+    cap = dj.cfg.queue_ahead
+    body2 = c.post("/device/next", json={"count": cap + 10}).get_json()
+    assert body2["ok"] is True and len(body2["episodes"]) == cap
+
+
+def test_device_next_returns_fewer_when_rotation_runs_short_and_defaults_to_one(
+        env) -> None:
+    c, db, _, _ = env
+    make_feed(db, "showa", 2)
+
+    # Default count (no count / empty body) returns 1 pick.
+    b1 = c.post("/device/next", json={}).get_json()
+    assert b1["ok"] is True and len(b1["episodes"]) == 1
+
+    # Asking for 3 with 1 left returns that 1.
+    b2 = c.post("/device/next", json={"count": 3}).get_json()
+    assert b2["ok"] is True and len(b2["episodes"]) == 1
+    assert b2["episodes"][0]["id"] != b1["episodes"][0]["id"]
+
+    # Nothing left returns ok: false.
+    b3 = c.post("/device/next", json={"count": 3}).get_json()
+    assert b3["ok"] is False and b3["error"]
+
+
+def test_device_next_refuses_playing_and_returns_remaining_when_paused(
+        env) -> None:
+    c, db, dj, player = env
+    make_feed(db, "showa", 3)
+    dj.start()
+    dj.tick()
+    a, b, d = db.up_next_order()
+
+    # Speakers playing: refused.
+    playing = c.post("/device/next", json={"count": 3}).get_json()
+    assert playing["ok"] is False
+    assert playing["error"] == "The speakers have the station"
+
+    # Speakers paused on A with B and D staged: returns B and D, picks nothing new.
+    dj.pause()
+    order_before = db.up_next_order()
+    queue_before = player.queue_uris()
+    paused = c.post("/device/next", json={"count": 3}).get_json()
+    assert paused["ok"] is True and paused["error"] is None
+    assert [e["id"] for e in paused["episodes"]] == [b, d]
+    assert db.up_next_order() == order_before
+    assert player.queue_uris() == queue_before
+
+
+def test_device_next_while_paused_on_book_returns_saved_up_next(env) -> None:
+    c, db, dj, player = env
+    make_feed(db, "showa", 3)
+    dj.start()
+    dj.stop_off_air()
+    saved = db.up_next_order()
+    series = make_feed(db, "saga", 2, duration=72_000, kind="series")
+    book = db.episodes_for_feed(series)[-1]["id"]
+    assert dj.play_episode(book, "now") is None
+    dj.pause()
+
+    body = c.post("/device/next", json={"count": 3}).get_json()
+    assert body["ok"] is True
+    assert [e["id"] for e in body["episodes"]] == saved
+    assert book not in [e["id"] for e in body["episodes"]]
+
+
+def test_device_next_never_picks_a_book(env) -> None:
+    c, db, _, _ = env
+    make_feed(db, "saga", 5, kind="series")
+    show = make_feed(db, "showa", 1)
+    only_ep = db.episodes_for_feed(show)[0]["id"]
+
+    body = c.post("/device/next", json={"count": 5}).get_json()
+    assert body["ok"] is True
+    assert [e["id"] for e in body["episodes"]] == [only_ep]
+
+
