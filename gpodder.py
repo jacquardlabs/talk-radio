@@ -281,8 +281,10 @@ def create_blueprint(db: Database, dj: DJ, cfg: Config) -> Blueprint:
 
     def _feeds_for_subscriptions():
         """Enabled, non-news feeds — see the module docstring on why news is
-        excluded."""
-        return [f for f in db.list_feeds() if f["enabled"] and not f["is_news"]]
+        excluded. A Series is left out too: a Book plays only when asked for
+        here, and a podcast app would queue it."""
+        return [f for f in db.list_feeds()
+                if f["enabled"] and not f["is_news"] and f["kind"] != "series"]
 
     def _url(key: str) -> str:
         """A ledger key as the requesting device should see it. Keys are
@@ -394,7 +396,7 @@ def create_blueprint(db: Database, dj: DJ, cfg: Config) -> Blueprint:
         URLs without the sync credential. It discloses nothing the show's
         own public feed doesn't, plus which episodes are in rotation."""
         feed = db.get_feed(feed_id)
-        if feed is None:
+        if feed is None or feed["kind"] == "series":
             return Response(status=404)
         return Response(rotation_feed_xml(feed, db.rotation_episodes_for_feed(feed_id)),
                         mimetype="application/rss+xml")

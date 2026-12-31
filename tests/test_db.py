@@ -772,3 +772,53 @@ def test_skip_titles_are_normalized_and_clearable(db) -> None:
     db.set_feed_skip_titles(feed, ["  "])
     assert db.get_feed(feed)["skip_titles"] is None
     assert db.get_episode(_titled(db, feed, "Selects: Salem"))["status"] == "new"
+
+
+# ── station kind, chapters and the per-episode image ─────────────────
+def _strip_book_columns(db: Database) -> None:
+    """Rewind a database to before Series existed, carrying the validators a
+    live feed would."""
+    with db._conn() as c:
+        c.execute("ALTER TABLE feeds DROP COLUMN kind")
+        c.execute("ALTER TABLE episodes DROP COLUMN chapters_json")
+        c.execute("ALTER TABLE episodes DROP COLUMN image_url")
+        c.execute("UPDATE feeds SET etag='W/\"abc\"', last_modified='Mon, 01 Jan 2026'")
+
+
+def _columns(db: Database, table: str) -> set[str]:
+    with db._conn() as c:
+        return {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+
+
+def test_book_columns_added_to_an_existing_database(db: Database) -> None:
+    fid = db.add_feed("https://x/rss", "Show", None, False)
+    eid = _ep(db, fid, 1)
+    _strip_book_columns(db)
+
+    db.init()
+
+    assert "kind" in _columns(db, "feeds")
+    assert {"chapters_json", "image_url"} <= _columns(db, "episodes")
+    # an existing Station is an ordinary one, and its rows are otherwise untouched
+    assert db.get_feed(fid)["kind"] == "station"
+    episode = db.get_episode(eid)
+    assert episode["chapters_json"] is None and episode["image_url"] is None
+    assert episode["status"] == "new"
+
+
+def test_adding_chapters_clears_validators_once(db: Database) -> None:
+    # An unchanged feed answers 304 and is never parsed, so without the clear
+    # an existing Station would never get its Chapters.
+    fid = db.add_feed("https://x/rss", "Show", None, False)
+    _strip_book_columns(db)
+
+    db.init()
+
+    feed = db.get_feed(fid)
+    assert feed["etag"] is None and feed["last_modified"] is None
+
+    db.set_feed_validators(fid, 'W/"abc"', "Mon, 01 Jan 2026")
+    db.init()
+
+    feed = db.get_feed(fid)
+    assert feed["etag"] == 'W/"abc"' and feed["last_modified"] == "Mon, 01 Jan 2026"

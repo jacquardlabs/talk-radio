@@ -178,6 +178,50 @@ def test_subscriptions_lists_enabled_non_news_feeds(gclient) -> None:
     assert body["add"] == [rf(a)]
 
 
+def test_a_series_is_not_offered_as_a_subscription(gclient) -> None:
+    c, db, *_ = gclient
+    a = db.add_feed("https://a/rss", "A", None, False)
+    db.set_feed_kind(db.add_feed("https://books.example.lan/saga.xml", "Saga", None, False),
+                     "series")
+    body = c.get("/api/2/subscriptions/radio/phone1.json", headers=basic_header()).get_json()
+    assert body["add"] == [rf(a)]
+    simple = c.get("/subscriptions/radio/phone1.json", headers=basic_header()).get_json()
+    assert simple == [rf(a)]
+
+
+def test_a_series_has_no_rotation_feed(gclient) -> None:
+    c, db, *_ = gclient
+    station, series = make_feed(db, "showa", 1), make_feed(db, "saga", 1)
+    db.set_feed_kind(series, "series")
+    assert c.get(f"/gpodder/feeds/{station}.xml").status_code == 200
+    assert c.get(f"/gpodder/feeds/{series}.xml").status_code == 404
+
+
+def test_a_book_is_not_sent_as_played_or_in_progress(gclient) -> None:
+    c, db, *_ = gclient
+    series = make_feed(db, "saga", 2, duration=36000)
+    db.set_feed_kind(series, "series")
+    heard, paused = db.episodes_for_feed(series)
+    db.mark_played(heard["id"], NOW_STR)
+    db.set_resume(paused["id"], 600, NOW_STR)
+    assert _actions(c, 0) == []
+
+
+@pytest.mark.parametrize("status", ["played", "archived"])
+def test_a_place_on_a_heard_or_archived_episode_is_not_in_progress(gclient, status) -> None:
+    c, db, *_ = gclient
+    make_feed(db, "showa", 2, duration=1800)
+    kept, shelved = db.episodes_with_status("new")
+    if status == "played":
+        db.mark_played(shelved["id"], "2020-01-01T00:00:00Z")
+    else:
+        db.archive_episode(shelved["id"])
+    since = _synced_after_publish()
+    db.set_resume(kept["id"], 300)
+    db.set_resume(shelved["id"], 300)
+    assert [a["guid"] for a in _actions(c, since)] == [kept["guid"]]
+
+
 def test_since_filters_out_earlier_plays(gclient) -> None:
     c, db, dj, player = gclient
     make_feed(db, "showa", 1, duration=1800)

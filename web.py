@@ -2,6 +2,7 @@
 {"ok", "error"} JSON the dashboard turns into flash messages."""
 from __future__ import annotations
 
+import json
 import logging
 import mimetypes
 import re
@@ -93,9 +94,13 @@ def usage_key(method: str, rule: str, view_args: dict) -> str:
     return f"{method} {rule}"
 
 
-def _episode_json(e, feed_title: str) -> dict:
+def _episode_json(e, feed_title: str, kind: str) -> dict:
     return {"id": e["id"], "title": e["title"], "published_at": e["published_at"],
             "status": e["status"], "show": feed_title, "feed_id": e["feed_id"],
+            # the station's kind: 'series' makes this episode a Book
+            "kind": kind,
+            "chapters": json.loads(e["chapters_json"]) if e["chapters_json"] else None,
+            "image": e["image_url"],
             "pinned": bool(e["pinned"]),
             # Non-null means the title carries a part marker, so the client
             # knows to offer "Queue story" without having to reimplement the
@@ -455,6 +460,9 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
             db.toggle_feed(feed_id)
         elif action == "news":
             db.set_feed_news(feed_id, not feed["is_news"])
+        elif action == "kind":
+            db.set_feed_kind(feed_id,
+                             "station" if feed["kind"] == "series" else "series")
         elif action == "unarchive":
             db.unarchive_feed(feed_id)
         else:
@@ -534,7 +542,8 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         total = db.count_episodes_for_feed(feed_id, q, shelf)
         episodes = db.episodes_for_feed_page(feed_id, page, EPISODES_PAGE_SIZE, q, shelf)
         return jsonify({
-            "episodes": [_episode_json(e, feed["title"]) for e in episodes],
+            "episodes": [_episode_json(e, feed["title"], feed["kind"])
+                         for e in episodes],
             "page": page, "page_size": EPISODES_PAGE_SIZE, "total": total,
         })
 
@@ -548,7 +557,7 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         total = db.count_search_episodes(q)
         episodes = db.search_episodes(q, page, EPISODES_PAGE_SIZE)
         return jsonify({
-            "episodes": [_episode_json(e, e["feed_title"]) for e in episodes],
+            "episodes": [_episode_json(e, e["feed_title"], e["feed_kind"]) for e in episodes],
             "page": page, "page_size": EPISODES_PAGE_SIZE, "total": total,
         })
 
@@ -600,7 +609,7 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         page = _page_arg()
         counts = db.review_counts(feed_id, q)
         return jsonify({
-            "episodes": [_episode_json(e, e["feed_title"])
+            "episodes": [_episode_json(e, e["feed_title"], e["feed_kind"])
                          for e in db.review_page(view, page, EPISODES_PAGE_SIZE, feed_id, q)],
             "page": page, "page_size": EPISODES_PAGE_SIZE,
             "total": counts[view], "counts": counts,
@@ -691,7 +700,8 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
             return jsonify({"error": "no such episode"}), 404
         feed = db.get_feed(episode["feed_id"])
         parts = dj.story_parts(episode)
-        return jsonify({"parts": [_episode_json(e, feed["title"] if feed else "")
+        return jsonify({"parts": [_episode_json(e, feed["title"] if feed else "",
+                                                feed["kind"] if feed else "station")
                                   for e in parts]})
 
     @app.post("/queue/reorder")

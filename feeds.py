@@ -2,6 +2,7 @@
 '%Y-%m-%dT%H:%M:%SZ' at ingest so string comparison == time comparison."""
 from __future__ import annotations
 
+import json
 import logging
 import re
 from datetime import datetime, timezone
@@ -277,15 +278,20 @@ def entry_title(entry) -> str:
     descriptions — feeds double-encode here too ('&amp;ndash;' arrives from
     feedparser as '&ndash;', still an entity, not the dash it names)."""
     raw = entry.get("title") or ""
+    return _title_text(raw) or raw
+
+
+def _title_text(raw: str) -> str:
+    """Markup and entities out, whitespace collapsed; '' when nothing is left
+    or the markup will not parse."""
     parser = _TextExtractor()
     try:
         parser.feed(raw)
         parser.close()
     except Exception:
         logger.debug("could not parse title as HTML", exc_info=True)
-        return raw
-    text = re.sub(r"\s+", " ", parser.text()).strip()
-    return text or raw
+        return ""
+    return re.sub(r"\s+", " ", parser.text()).strip()
 
 
 def entry_description(entry) -> str | None:
@@ -297,6 +303,40 @@ def entry_description(entry) -> str | None:
         contents = entry.get("content") or []
         raw = contents[0].get("value") if contents else None
     return html_to_text(raw, EPISODE_DESCRIPTION_MAX)
+
+
+def entry_image(entry) -> str | None:
+    """The item's own artwork (<itunes:image>), which a Series gives per Book."""
+    return (entry.get("image") or {}).get("href") or None
+
+
+def _chapter_start_seconds(raw) -> int | None:
+    """A chapter start comes as 'HH:MM:SS.mmm', 'MM:SS', or plain seconds —
+    whole seconds here, like a duration."""
+    try:
+        parts = [float(p) for p in str(raw).strip().split(":")]
+    except ValueError:
+        return None
+    if len(parts) > 3:
+        return None
+    return int(sum(p * 60 ** i for i, p in enumerate(reversed(parts))))
+
+
+def entry_chapters_json(entry) -> str | None:
+    """<psc:chapters> as a JSON list of [start seconds, title] pairs, titles
+    reduced to plain text like any other. None rather than '[]' for an item
+    with none, so insert_episodes can still backfill it."""
+    chapters = [[start, _title_text(c.get("title") or "")]
+                for c in (entry.get("psc_chapters") or {}).get("chapters", [])
+                if (start := _chapter_start_seconds(c.get("start"))) is not None]
+    return json.dumps(chapters) if chapters else None
+
+
+def is_series(parsed, url: str) -> bool:
+    """A feed is a Series when it says it is serial and comes from a trusted
+    origin. The tag alone is not enough: ordinary narrative podcasts carry it."""
+    return ((parsed.feed.get("itunes_type") or "").lower() == "serial"
+            and audio.is_trusted_origin(url))
 
 
 def feed_description(parsed) -> str | None:
@@ -312,7 +352,9 @@ def ingest_entries(db: Database, feed_id: int, parsed) -> int:
                          audio_url=audio_url,
                          published_at=entry_published_iso(entry),
                          duration_seconds=entry_duration_seconds(entry),
-                         description=entry_description(entry))
+                         description=entry_description(entry),
+                         chapters_json=entry_chapters_json(entry),
+                         image_url=entry_image(entry))
              for entry in parsed.entries
              if (audio_url := entry_audio_url(entry))]
     return db.insert_episodes(feed_id, seeds)
@@ -322,10 +364,16 @@ def add_feed_from_parsed(db: Database, parsed, url: str, is_news: bool,
                          include: str = "latest", last_n: int | None = None) -> int:
     if include not in INCLUDE_MODES:
         raise ValueError(f"bad include mode: {include}")
+    series = is_series(parsed, url)
+    if series:
+        # every Book arrives unheard, whatever the form asked for
+        include = "all"
     title = entry_title(parsed.feed) or url
     image = (parsed.feed.get("image") or {}).get("href")
     feed_id = db.add_feed(url, title, image, is_news,
                           description=feed_description(parsed))
+    if series:
+        db.set_feed_kind(feed_id, "series")
     ingest_entries(db, feed_id, parsed)
     db.set_rotation_depth(feed_id, rotation_depth(include, last_n))
     return feed_id

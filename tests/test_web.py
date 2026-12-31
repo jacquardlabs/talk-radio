@@ -1346,3 +1346,72 @@ def test_device_player_recovers_and_keeps_its_place(no_sonos_client) -> None:
     assert b"if (audio.error) return void devicePlay(device.entry," in body
     assert b'post("/device/unskip", { episode_id: entry.episode_id, position: at })' in body
     assert b"if (device.entry && !audio.paused) deviceReport(device.entry, \"progress\");" in body
+
+
+# ── Series ──────────────────────────────────────────────────────────
+def test_series_and_news_clear_each_other(client) -> None:
+    c, db, _ = client
+    fid = db.add_feed("https://x/rss", "Show", None, is_news=True)
+
+    assert c.post(f"/feeds/{fid}/kind").get_json()["ok"] is True
+    feed = db.get_feed(fid)
+    assert feed["kind"] == "series" and not feed["is_news"]
+
+    assert c.post(f"/feeds/{fid}/news").get_json()["ok"] is True
+    feed = db.get_feed(fid)
+    assert feed["kind"] == "station" and feed["is_news"]
+
+
+def test_kind_action_returns_a_series_to_an_ordinary_station(client) -> None:
+    c, db, _ = client
+    fid = db.add_feed("https://x/rss", "Show", None, is_news=False)
+    c.post(f"/feeds/{fid}/kind")
+    assert db.get_feed(fid)["kind"] == "series"
+    c.post(f"/feeds/{fid}/kind")
+    feed = db.get_feed(fid)
+    assert feed["kind"] == "station" and not feed["is_news"]
+
+
+def _two_dated(db: Database, name: str) -> int:
+    fid = db.add_feed(f"https://{name}/rss", name, None, False)
+    db.insert_episode(fid, "g1", f"{name} 1", f"https://cdn/{name}/1.mp3", "2026-01-01T00:00:00Z")
+    db.insert_episode(fid, "g2", f"{name} 2", f"https://cdn/{name}/2.mp3", "2026-01-02T00:00:00Z")
+    return fid
+
+
+def test_a_series_lists_first_to_last_and_a_station_newest_first(client) -> None:
+    c, db, _ = client
+    series, station = _two_dated(db, "Saga"), _two_dated(db, "Show")
+    db.set_feed_kind(series, "series")
+
+    def titles(fid: int) -> list[str]:
+        rows = c.get(f"/api/feeds/{fid}/episodes").get_json()["episodes"]
+        return [r["title"] for r in rows]
+
+    assert titles(series) == ["Saga 1", "Saga 2"]
+    assert titles(station) == ["Show 2", "Show 1"]
+
+
+def test_episode_payload_carries_kind_chapters_and_image(client) -> None:
+    from db import EpisodeSeed
+    c, db, _ = client
+    series = db.add_feed("https://saga/rss", "Saga", None, False)
+    db.set_feed_kind(series, "series")
+    db.insert_episodes(series, [EpisodeSeed(
+        "b1", "Unmatched Book", "https://books.example.lan/audio/b1.m4b",
+        "2026-01-01T00:00:00Z", chapters_json='[[0, "Opening"], [90, "Chapter 1"]]',
+        image_url="https://books.example.lan/covers/b1.jpg")])
+    station = _two_dated(db, "Show")
+
+    [book] = c.get(f"/api/feeds/{series}/episodes").get_json()["episodes"]
+    assert book["kind"] == "series"
+    assert book["chapters"] == [[0, "Opening"], [90, "Chapter 1"]]
+    assert book["image"] == "https://books.example.lan/covers/b1.jpg"
+
+    plain = c.get(f"/api/feeds/{station}/episodes").get_json()["episodes"][0]
+    assert plain["kind"] == "station"
+    assert plain["chapters"] is None and plain["image"] is None
+
+    # the lists that join the Station in carry its kind too
+    [found] = c.get("/api/episodes/search?q=Unmatched").get_json()["episodes"]
+    assert found["kind"] == "series"
