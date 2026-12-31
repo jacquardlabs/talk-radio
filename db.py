@@ -148,7 +148,9 @@ CREATE INDEX IF NOT EXISTS idx_usage_events_at ON usage_events (at);
 # News is never waiting on a decision: it plays first until dropped, so keeping
 # a stale headline would put it on air, and skipping it says nothing about a
 # show. Nor is a turned-off show: there's nothing left to decide about it.
-_DECIDABLE = "f.is_news=0 AND f.enabled=1"
+# Nor a Series: its Books play only when asked for.
+_NOT_SERIES = "f.kind<>'series'"
+_DECIDABLE = f"f.is_news=0 AND f.enabled=1 AND {_NOT_SERIES}"
 REVIEW_VIEWS = {
     # Everything the DJ can still pick: a show's category can take it off air.
     "rotation": f"({_DECIDABLE} AND e.status IN ('new','queued') AND NOT EXISTS (SELECT 1"
@@ -733,7 +735,7 @@ class Database:
         with self._conn() as c:
             return c.execute(
                 "SELECT f.* FROM feeds f LEFT JOIN categories cat ON cat.id=f.category_id"
-                " WHERE f.enabled=1 AND f.is_news=0"
+                " WHERE f.enabled=1 AND f.is_news=0 AND f.kind<>'series'"
                 " AND (f.category_id IS NULL OR cat.rotation_enabled=1) AND EXISTS"
                 " (SELECT 1 FROM episodes e WHERE e.feed_id=f.id AND e.status='new'"
                 f"{cool}) ORDER BY f.id",
@@ -875,6 +877,12 @@ class Database:
         with self._conn() as c:
             c.execute("UPDATE episodes SET pinned=? WHERE id=?",
                       (int(pinned), episode_id))
+
+    def clear_pins(self, feed_id: int) -> None:
+        """Unpin every episode of a station, in one write."""
+        with self._conn() as c:
+            c.execute("UPDATE episodes SET pinned=0 WHERE feed_id=? AND pinned=1",
+                      (feed_id,))
 
     def set_up_next(self, episode_ids: list[int]) -> None:
         self.kv_set(self._ORDER_KEY, json.dumps([int(i) for i in episode_ids]))
@@ -1106,8 +1114,9 @@ class Database:
         by name lists its archive and its marked-heard episodes whatever it
         is: a news or turned-off station's sheet sends people here to add
         from its archive, and it has no other bulk path. What's in rotation
-        or waiting stays decidable-only through the views themselves."""
-        clauses = (["e.feed_id=?"] if feed_id else [_DECIDABLE]) + (
+        or waiting stays decidable-only through the views themselves. A
+        Series is the exception: by name or not, Review never lists it."""
+        clauses = (["e.feed_id=?", _NOT_SERIES] if feed_id else [_DECIDABLE]) + (
             ["e.title LIKE ?"] if q else [])
         params = ([feed_id] if feed_id else []) + ([f"%{q}%"] if q else [])
         return " AND ".join(clauses), params
@@ -1200,7 +1209,7 @@ class Database:
                 " SUM(e.status='archived' AND e.review IS 'back_catalog') AS back_catalog,"
                 " SUM(e.status='played' AND e.review IS 'never') AS never"
                 " FROM feeds f JOIN episodes e ON e.feed_id=f.id"
-                " WHERE f.is_news=0 AND f.enabled=1 GROUP BY f.id"
+                f" WHERE {_DECIDABLE} GROUP BY f.id"
                 " HAVING heard + kept + back_catalog + never > 0"
             ).fetchall()
 

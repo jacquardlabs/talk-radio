@@ -203,9 +203,9 @@ async function decide(ids, decision, btn) {
 // Poll: only the show picker reads library state, and it holds still unless
 // the library changed, so an open dropdown stays open.
 function renderPage(s) {
-  // news and turned-off shows aren't offered, but one arrived at by a link
-  // from its own sheet is listed so the picker can say where you are
-  const shows = s.stations.filter((f) => (!f.is_news && f.enabled) || String(f.id) === review.feed)
+  // news, turned-off shows, and Series aren't offered, but one arrived at by
+  // a link from its own sheet is listed so the picker can say where you are
+  const shows = s.stations.filter((f) => (!f.is_news && f.enabled && f.kind !== "series") || String(f.id) === review.feed)
     .sort((a, b) => a.title.localeCompare(b.title));
   const sig = JSON.stringify(shows.map((f) => [f.id, f.title]));
   if (sig === showsSig) return;

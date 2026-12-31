@@ -65,3 +65,18 @@ def test_pick_next_never_picks_rotation_disabled_category(db: Database) -> None:
         db.mark_played(ep["id"], "2026-01-01T00:00:00Z")
         db.insert_episode(on_feed, ep["guid"] + "-again", ep["title"],
                           ep["audio_url"], "2026-01-02T00:00:00Z")
+
+
+def test_never_picks_a_book(db: Database) -> None:
+    """A Series is out of Rotation by its kind alone, uncategorized or in a
+    Category whose Rotation is on."""
+    series = _feed_with_eps(db, "saga", 3)
+    db.set_feed_kind(series, "series")
+    assert pick_next(db) is None
+    db.set_feed_category(series, db.add_category("Books"))
+    assert pick_next(db) is None
+    show = _feed_with_eps(db, "show", 12)
+    for _ in range(10):  # random rotation, so hammer it
+        ep = pick_next(db)
+        assert ep["feed_id"] == show
+        db.mark_queued(ep["id"], ep["audio_url"])

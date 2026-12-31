@@ -269,14 +269,26 @@ const MORE_SVG = '<svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1
 const PLAY_SVG = '<svg class="i" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>';
 const PAUSE_SVG = '<svg class="i" viewBox="0 0 24 24"><rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/></svg>';
 
-function epMenu(e) {
+function menuHTML(e, verbs) {
   const open = openEpMenuId === String(e.id);
   return `<div class="dropwrap">` +
     `<button type="button" class="tab small more" data-epmenu="${e.id}" ` +
     `aria-haspopup="true" aria-expanded="${open}" ` +
     `aria-label="More actions for ${esc(e.title)}">${MORE_SVG}</button>` +
     `<div class="flap" data-epflap="${e.id}"${open ? "" : " hidden"}>` +
-    `<span class="flap-title">${esc(e.title)}</span>` +
+    `<span class="flap-title">${esc(e.title)}</span>` + verbs + `</div></div>`;
+}
+
+// The two ways an unplayed row leaves rotation for good.
+function setAsideVerbs(e) {
+  return (e.status === "new"
+      ? `<button type="button" data-episode="${e.id}/unrelease">Archive <i>won't play unless you add it back</i></button>` : "") +
+    (e.status === "new" || e.status === "skipped"
+      ? `<button type="button" class="danger" data-episode="${e.id}/done">Mark heard <i>counts as a listen</i></button>` : "");
+}
+
+function epMenu(e) {
+  return menuHTML(e,
     // an archived or heard row's own button puts it back in rotation, so Play next moves in here
     (e.status === "archived" || e.status === "played"
       ? `<button type="button" data-episode="${e.id}/play_next">Play next <i>after what's on</i></button>` : "") +
@@ -284,11 +296,16 @@ function epMenu(e) {
     `<button type="button" data-episode="${e.id}/play_last">Play last <i>end of Up next</i></button>` +
     (e.story
       ? `<button type="button" data-episode="${e.id}/queue_arc">Queue story <i>every part, in order</i></button>` : "") +
-    (e.status === "new"
-      ? `<button type="button" data-episode="${e.id}/unrelease">Archive <i>won't play unless you add it back</i></button>` : "") +
-    (e.status === "new" || e.status === "skipped"
-      ? `<button type="button" class="danger" data-episode="${e.id}/done">Mark heard <i>counts as a listen</i></button>` : "") +
-    `</div></div>`;
+    setAsideVerbs(e));
+}
+
+// A Book plays only when asked for, and is never in Up next or rotation: its
+// row offers Play now, and the menu only what sets it aside.
+function bookActions(e, onAir) {
+  const verbs = setAsideVerbs(e);
+  return (onAir ? ""
+      : `<button type="button" class="tab small" data-episode="${e.id}/play_now" title="Interrupts what's on">Play now</button>`) +
+    (verbs ? menuHTML(e, verbs) : "");
 }
 
 function setEpMenuOpen(id) {
@@ -336,8 +353,7 @@ function episodeRow(e, opts) {
     // the caret rides the meta line, under the title it discloses
     `<div class="qmeta">${meta}${discToggle(e.id, e.description, e.title)}</div></div>` +
     `<span class="ep-actions">` +
-    primary +
-    epMenu(e) +
+    (e.kind === "series" ? bookActions(e, onAir) : primary + epMenu(e)) +
     `</span>` +
     discPanel(e.id, e.description) +
     `</div>`;
@@ -410,6 +426,9 @@ function settingsMenu(f, categories) {
     `<span>The rest of its unplayed episodes are archived. Heard and queued ones stay as they are.</span></div>` +
     `<button type="button" data-feed="${f.id}/news">` +
     `${f.is_news ? "Not news" : "Mark as news"} <i>${f.is_news ? "now plays first" : "news plays first"}</i></button>` +
+    `<button type="button" data-feed="${f.id}/kind">` +
+    `${f.kind === "series" ? "Not a Series" : "Make a Series"} ` +
+    `<i>${f.kind === "series" ? "its Books go back in rotation" : "its Books play only when asked"}</i></button>` +
     `<button type="button" data-feed="${f.id}/toggle">` +
     `${f.enabled ? "Turn off" : "Turn on"} <i>${f.enabled ? "the DJ skips it" : "the DJ can pick it"}</i></button>` +
     `<button type="button" class="danger" data-feed="${f.id}/delete" data-confirm="1">` +
@@ -581,6 +600,7 @@ async function renderEpisodePanel(feedId) {
   const prevInput = browser.querySelector("[data-station-search]");
   const hadFocus = prevInput && document.activeElement === prevInput;
   const archivedShown = stationShelf === "archived" && counts && counts.archived;
+  const series = !!feed && feed.kind === "series";   // Review never lists one
   browser.innerHTML =
     `<div class="ep-toolbar">` +
     `<input type="search" placeholder="Filter this station's episodes" aria-label="Filter this station's episodes" value="${esc(st.q)}" data-station-search="${feedId}">` +
@@ -593,7 +613,7 @@ async function renderEpisodePanel(feedId) {
     `</div></div>` +
     // Adding many at once is Review's job: it selects across pages, and
     // the select mode this sheet had of its own went unused.
-    (archivedShown
+    (archivedShown && !series
       ? `<div class="ep-toolbar"><a class="more-link" href="/settings?view=back_catalog&feed=${feedId}">` +
         `Open the archive in Review</a><span class="slate">to add many at once</span></div>`
       : "") +

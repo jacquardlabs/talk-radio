@@ -586,6 +586,8 @@ function renderPage(raw) {
     // news back in rotation would only lead Up Next again
     for (const action of ["skip_later", "skip_archive"])
       document.querySelector(`[data-player="${action}"]`).hidden = np.is_news;
+    // a Book is never a row in Up next, so it cannot be sent back there
+    document.querySelector('[data-player="defer"]').hidden = np.kind === "series";
   } else {
     npAnchor = null;
     art.hidden = true;

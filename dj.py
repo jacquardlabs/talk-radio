@@ -371,6 +371,15 @@ class DJ:
         logger.info("pruned %d finished tracks from the queue", len(dead))
         return len(dead)
 
+    # What every verb that would put a Book in Up Next answers instead.
+    _BOOK_ONLY_PLAYS_NOW = "A Book plays by Play now only"
+
+    def _is_book(self, episode) -> bool:
+        """An Episode of a Series. It plays only when asked for, and is
+        never a row in Up Next."""
+        feed = self.db.get_feed(episode["feed_id"])
+        return bool(feed and feed["kind"] == "series")
+
     def _bank_order(self, matches, cur_idx: int) -> None:
         """Write down Up Next as it stands, from the current track onward.
 
@@ -382,8 +391,11 @@ class DJ:
         The speaker only ever holds a window, so what it shows is the head of
         the list, not the whole of it. Everything still waiting its turn keeps
         its place behind — writing down only the staged part would quietly
-        truncate a long queue to ten every time this ran."""
-        staged = [m["id"] for m in matches[cur_idx:] if m is not None]
+        truncate a long queue to ten every time this ran.
+
+        A Book on the speaker is left out: it is on air, never in Up Next."""
+        staged = [m["id"] for m in matches[cur_idx:]
+                  if m is not None and not self._is_book(m)]
         seen = set(staged)
         waiting = [ep["id"] for ep in self.db.episodes_by_ids(self.db.up_next_order())
                    if ep["id"] not in seen and ep["status"] in ("new", "queued")]
@@ -1009,6 +1021,8 @@ class DJ:
             episode = matches[cur_idx] if cur_idx < len(matches) else None
             if episode is None:
                 return "Current track isn't a station episode"
+            if disposition == "defer" and self._is_book(episode):
+                return self._BOOK_ONLY_PLAYS_NOW
             if player.queue_length() - cur_idx - 1 == 0:
                 self._top_up(player, cur_idx, ids_of(matches))  # last one: fill first
             if player.queue_length() - cur_idx - 1 > 0:
@@ -1229,6 +1243,44 @@ class DJ:
             return None, 0, set(), unqueued
         return player, cur_idx, ids_of(matches) - unqueued, unqueued
 
+    def set_station_kind(self, feed_id: int, kind: str) -> str | None:
+        """Make a Station a Series, or an ordinary Station again. Becoming a
+        Series takes its Episodes out of Up Next at once, as a review decision
+        takes them out (review_episodes): off the speaker, out of the saved
+        order, unpinned, each keeping its Place. The one on air plays on, a
+        Book from here. Ceasing to be one only writes the kind: its unheard
+        Books are Rotation's to pick again. The kind is written before the
+        refill, so the refill cannot pick the Series back."""
+        with self._lock:
+            if kind != "series":
+                self.db.set_feed_kind(feed_id, kind)
+                return None
+            ours = {e["id"] for e in self.db.episodes_for_feed(feed_id)}
+            queued = {e["id"] for e in self.db.episodes_with_status("queued")} & ours
+            player, cur_idx, staged, unqueued = self._unqueue(queued)
+            # Claimed rows the speaker did not give up. Off air all of them
+            # go back; on air the staged ones stay (the one on air, and every
+            # one while the speaker can't be reached).
+            loose = queued - unqueued
+            if self.db.kv_get("dj_state") == "playing":
+                loose = loose - staged if player is not None else set()
+            elif self.db.kv_get("resume_episode_id") in {str(i) for i in ours}:
+                self.db.kv_del("resume_episode_id")
+            for i in loose:
+                self.db.revert_to_new(i)
+            order = self.db.up_next_order()
+            if ours.intersection(order):
+                self.db.set_up_next([i for i in order if i not in ours])
+            self.db.clear_pins(feed_id)
+            self.db.set_feed_kind(feed_id, kind)
+            if player is not None and unqueued:
+                try:
+                    self._top_up(player, cur_idx, staged)
+                except Exception:  # the kind stands; the next tick refills
+                    logger.exception("kind change: refill after unqueue failed")
+                    self._invalidate_player()
+            return None
+
     # How close to the end a remote 'play' action must land to count as
     # finished. Matches the slack AntennaPod itself applies (its default
     # "smart mark as played" is 30s) with room either side.
@@ -1295,7 +1347,8 @@ class DJ:
                     logger.info("ignoring a stale remote place for %s", episode_id)
                     return
                 self.db.set_resume(episode_id, max(0, position), at)
-                if not on_air and position > 0 and self._newer_than_head(at):
+                if (not on_air and position > 0 and self._newer_than_head(at)
+                        and not self._is_book(episode)):  # a Book only keeps its Place
                     self._lead_up_next(episode)
                 return
             # Only on air is a queued episode really on the speaker. Off air
@@ -1406,6 +1459,9 @@ class DJ:
         with self._lock:
             if self.db.kv_get("dj_state") == "playing":
                 return "The speakers have the station"
+            episode = self.db.get_episode(episode_id)
+            if episode is not None and self._is_book(episode):
+                return self._BOOK_ONLY_PLAYS_NOW
             moved, _paths = self.db.review_episodes([episode_id], "keep")
             if not moved:
                 return "That episode can't go back in Up Next"
@@ -1515,6 +1571,8 @@ class DJ:
             episode = self.db.get_episode(episode_id)
             if episode is None:
                 return "no such episode"
+            if mode != "now" and self._is_book(episode):
+                return self._BOOK_ONLY_PLAYS_NOW
             if self.db.kv_get("dj_state") != "playing":
                 error = self.start()
                 if error == self._NO_SPEAKER:
@@ -1622,8 +1680,11 @@ class DJ:
         A property of the row, not a list of its own: pinning changes nothing
         about where an episode sits or when it plays, only whether a refresh
         is allowed to re-roll it."""
-        if self.db.get_episode(episode_id) is None:
+        episode = self.db.get_episode(episode_id)
+        if episode is None:
             return "no such episode"
+        if self._is_book(episode):
+            return self._BOOK_ONLY_PLAYS_NOW
         self.db.set_pinned(episode_id, bool(pinned))
         return None
 
@@ -1708,6 +1769,8 @@ class DJ:
             episode = self.db.get_episode(episode_id)
             if episode is None:
                 return "no such episode"
+            if self._is_book(episode):
+                return self._BOOK_ONLY_PLAYS_NOW
             parts = self.story_parts(episode)
             if not parts:
                 return "That episode isn't part of a story"
@@ -1862,6 +1925,7 @@ class DJ:
                     "image_url": f["image_url"],
                     "description": f["description"],
                     "is_news": bool(f["is_news"]), "enabled": bool(f["enabled"]),
+                    "kind": f["kind"],
                     "category_id": f["category_id"],
                     "skip_titles": skip_titles_of(f),
                     "counts": {s: counts.get(f["id"], {}).get(s, 0)
@@ -1921,6 +1985,7 @@ class DJ:
                     "show": feed["title"] if feed else "",
                     "feed_id": ep["feed_id"],
                     "is_news": bool(feed and feed["is_news"]),
+                    "kind": feed["kind"] if feed else "station",
                     "image_url": feed["image_url"] if feed else None,
                     "published_at": ep["published_at"],
                     "pinned": bool(ep["pinned"]),

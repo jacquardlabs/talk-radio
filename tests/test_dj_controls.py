@@ -1307,3 +1307,58 @@ def test_status_reports_the_armed_timer(db, cfg, player, dj) -> None:
     dj.set_sleep_timer("episode")
     sleep = dj.status()["sleep"]
     assert sleep["mode"] == "episode" and sleep["remaining"] == 1500
+
+
+# ── a Book stays out of Up Next ───────────────────────────────────────
+def make_series(db: Database, name: str, n: int) -> int:
+    fid = make_feed(db, name, n)
+    db.set_feed_kind(fid, "series")
+    return fid
+
+
+@pytest.mark.parametrize("mode", ["next", "last"])
+def test_play_next_and_last_refuse_a_book_off_air(db, cfg, player, dj, mode) -> None:
+    make_feed(db, "showa", 5)
+    book = db.episodes_for_feed(make_series(db, "saga", 2))[0]["id"]
+    dj.queue_rotation_pick()
+    before = db.up_next_order()
+    assert "Book" in dj.play_episode(book, mode)
+    assert db.up_next_order() == before
+    assert db.get_episode(book)["status"] == "new"
+    assert db.kv_get("dj_state") != "playing" and player.queue == []
+
+
+@pytest.mark.parametrize("mode", ["next", "last"])
+def test_play_next_and_last_refuse_a_book_on_air(db, cfg, player, dj, mode) -> None:
+    make_feed(db, "showa", 5)
+    book = db.episodes_for_feed(make_series(db, "saga", 2))[0]["id"]
+    dj.start()
+    before, staged = db.up_next_order(), player.queue_uris()
+    assert "Book" in dj.play_episode(book, mode)
+    assert db.up_next_order() == before and player.queue_uris() == staged
+    assert db.get_episode(book)["status"] == "new"
+
+
+def test_pin_refuses_a_book(db, cfg, player, dj) -> None:
+    book = db.episodes_for_feed(make_series(db, "saga", 2))[0]["id"]
+    assert "Book" in dj.pin_episode(book, True)
+    assert not db.get_episode(book)["pinned"]
+    assert db.up_next_order() == []
+
+
+def test_defer_refuses_a_book_and_leaves_it_playing(db, cfg, player, dj) -> None:
+    """A Station made a Series while one of its Episodes is on air: that
+    Episode plays on as a Book, and Back to Up next has nowhere to put it."""
+    fid = make_feed(db, "saga", 3)
+    make_feed(db, "showb", 5)
+    db.kv_set("last_feed_id", "2")  # so the Series-to-be goes on air first
+    dj.start()
+    on_air = current_episode(db, player)
+    assert on_air["feed_id"] == fid
+    assert dj.set_station_kind(fid, "series") is None
+    before, staged = db.up_next_order(), player.queue_uris()
+    assert "Book" in dj.defer_current()
+    assert db.up_next_order() == before and player.queue_uris() == staged
+    assert player.queue[player.index]["uri"] == on_air["play_uri"]
+    assert player.state == "PLAYING"
+    assert not db.get_episode(on_air["id"])["pinned"]

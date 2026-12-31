@@ -822,3 +822,24 @@ def test_adding_chapters_clears_validators_once(db: Database) -> None:
 
     feed = db.get_feed(fid)
     assert feed["etag"] == 'W/"abc"' and feed["last_modified"] == "Mon, 01 Jan 2026"
+
+
+def test_review_leaves_a_series_out(db) -> None:
+    """Counts, pages, select-all, the nav count, and the per-show tallies,
+    across the library and with the Series asked for by name."""
+    show, _ = _review_library(db)
+    fresh, old = _by_guid(db, show, "fresh")["id"], _by_guid(db, show, "old")["id"]
+    db.archive_episode(old)
+    db.set_feed_kind(show, "series")
+    none = {"rotation": 0, "recent": 0, "back_catalog": 0, "never": 0}
+    assert db.review_counts() == none
+    assert db.review_counts(show) == none
+    assert db.review_pending() == 0
+    assert db.review_page("rotation", 1, 25) == []
+    assert db.review_page("back_catalog", 1, 25, show) == []
+    assert db.review_ids("back_catalog", show) == []
+    db.set_feed_kind(show, "station")
+    db.review_episodes([fresh], "never")
+    assert [r["id"] for r in db.review_shows()] == [show]
+    db.set_feed_kind(show, "series")
+    assert db.review_shows() == []

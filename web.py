@@ -461,8 +461,9 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         elif action == "news":
             db.set_feed_news(feed_id, not feed["is_news"])
         elif action == "kind":
-            db.set_feed_kind(feed_id,
-                             "station" if feed["kind"] == "series" else "series")
+            # through the DJ: a new Series leaves Up Next and the speaker
+            return result(dj.set_station_kind(
+                feed_id, "station" if feed["kind"] == "series" else "series"))
         elif action == "unarchive":
             db.unarchive_feed(feed_id)
         else:

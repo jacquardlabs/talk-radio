@@ -1415,3 +1415,94 @@ def test_episode_payload_carries_kind_chapters_and_image(client) -> None:
     # the lists that join the Station in carry its kind too
     [found] = c.get("/api/episodes/search?q=Unmatched").get_json()["episodes"]
     assert found["kind"] == "series"
+
+
+def _series_and_show(db: Database) -> tuple[int, int]:
+    series, show = _two_dated(db, "Saga"), _two_dated(db, "Show")
+    db.set_feed_kind(series, "series")
+    return series, show
+
+
+@pytest.mark.parametrize("verb", ["play_next", "play_last", "pin", "queue_arc"])
+def test_queue_verbs_refuse_a_book(client, verb) -> None:
+    c, db, player = client
+    series, _show = _series_and_show(db)
+    book = db.episodes_for_feed(series)[0]["id"]
+    c.post("/player/play")
+    before, staged = db.up_next_order(), player.queue_uris()
+
+    body = c.post(f"/episodes/{book}/{verb}").get_json()
+
+    assert body["ok"] is False and "Book" in body["error"]
+    assert db.up_next_order() == before and player.queue_uris() == staged
+    row = db.get_episode(book)
+    assert row["status"] == "new" and not row["pinned"]
+
+
+def test_review_api_leaves_a_series_out(client) -> None:
+    c, db, _ = client
+    series, show = _series_and_show(db)
+    db.archive_episode(db.episodes_for_feed(series)[0]["id"])
+
+    listed = c.get("/api/review?view=rotation").get_json()
+    assert {e["feed_id"] for e in listed["episodes"]} == {show}
+    assert listed["counts"] == {"rotation": 2, "recent": 2, "back_catalog": 0, "never": 0}
+    named = c.get(f"/api/review?view=back_catalog&feed={series}").get_json()
+    assert named["episodes"] == [] and named["total"] == 0
+    assert c.get(f"/api/review/ids?view=back_catalog&feed={series}").get_json() == {"ids": []}
+    assert c.get("/api/status").get_json()["review_pending"] == 2
+
+
+def test_making_a_station_a_series_empties_it_from_up_next(client) -> None:
+    c, db, player = client
+    fid, _show = _two_dated(db, "Saga"), _two_dated(db, "Show")
+    c.post("/device/next")
+    c.post("/device/next")
+    ours = {e["id"] for e in db.episodes_for_feed(fid)}
+    assert ours & set(db.up_next_order())
+
+    assert c.post(f"/feeds/{fid}/kind").get_json()["ok"] is True
+
+    assert db.get_feed(fid)["kind"] == "series"
+    assert db.up_next_order() and not ours & set(db.up_next_order())
+    assert all(e["status"] == "new" for e in db.episodes_for_feed(fid))
+    station = next(s for s in c.get("/api/status").get_json()["stations"] if s["id"] == fid)
+    assert station["kind"] == "series"
+
+
+def _js_function(body: bytes, name: bytes) -> bytes:
+    start = body.index(b"function " + name + b"(")
+    return body[start:body.index(b"\n}\n", start)]
+
+
+def test_a_books_row_offers_no_way_into_up_next(no_sonos_client) -> None:
+    """Markup only. A Book's row has Play now, Archive, and Mark heard; the
+    queue verbs, and the ways back into rotation, belong to other rows."""
+    body = no_sonos_client[0].get("/stations").data
+    assert b'e.kind === "series" ? bookActions(e, onAir) : primary + epMenu(e)' in body
+    book = (_js_function(body, b"bookActions") + _js_function(body, b"menuHTML")
+            + _js_function(body, b"setAsideVerbs"))
+    assert b"setAsideVerbs(e)" in _js_function(body, b"bookActions")
+    for verb in (b"/play_now", b"/unrelease", b"/done"):
+        assert verb in book
+    for verb in (b"play_next", b"play_last", b"queue_arc", b"/release", b"/unheard", b"/pin"):
+        assert verb not in book
+
+
+def test_the_station_sheet_sets_the_kind(no_sonos_client) -> None:
+    body = no_sonos_client[0].get("/stations").data
+    assert b'data-feed="${f.id}/kind"' in body
+    assert b'f.kind === "series" ? "Not a Series" : "Make a Series"' in body
+
+
+def test_review_does_not_offer_a_series(no_sonos_client) -> None:
+    """The show picker lists what Review can list, and a Series' own sheet
+    does not send people there."""
+    c, _ = no_sonos_client
+    assert b'(!f.is_news && f.enabled && f.kind !== "series")' in c.get("/settings").data
+    assert b'archivedShown && !series' in c.get("/stations").data
+
+
+def test_a_book_on_air_is_not_offered_back_to_up_next(no_sonos_client) -> None:
+    body = no_sonos_client[0].get("/").data
+    assert b"""document.querySelector('[data-player="defer"]').hidden = np.kind === "series";""" in body
