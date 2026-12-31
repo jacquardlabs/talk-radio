@@ -1123,5 +1123,28 @@ def test_take_over_on_air_off_air_hijacked_and_clock_skew_report(
     assert off["position"] == 450 and off["now"].endswith("Z")
 
 
+def test_offline_batch_from_previous_evening_does_not_suppress_morning_wake(
+        env, monkeypatch) -> None:
+    """An outbox uploaded 2 minutes before an 08:00 schedule, stamped the
+    previous evening, must not silence the morning alarm."""
+    c, db, dj, player = env
+    import dj as dj_mod
+    monkeypatch.setattr(dj_mod.feeds, "refresh_news", lambda d, cfg: None)
+    make_feed(db, "showa", 3)
+    ep = db.episodes_with_status("new")[0]["id"]
+    morning = datetime(2026, 7, 6, 8, 0, tzinfo=timezone.utc)
+    evening = (morning - timedelta(hours=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    resp = c.post("/device/report", json={"reports": [
+        _rep(ep, 1200, "progress", evening),
+    ]})
+    assert resp.status_code == 200
+    db.add_schedule("08:00", [0, 1, 2, 3, 4])
+
+    dj.check_schedules(now=morning)
+    assert player.state == "PLAYING"
+
+
+
 
 

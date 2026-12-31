@@ -1474,6 +1474,7 @@ class DJ:
     # "smart mark as played" is 30s) with room either side.
     _REMOTE_DONE_SLACK = 60
     _RECENT_LISTEN_KEY = "last_device_listen_at"
+    _RECENT_LISTEN_WINDOW = timedelta(minutes=5)
 
     def _record_device_listen(self, at: str | None) -> None:
         """Remember the newest listen timestamp reported by a Device (progress,
@@ -1482,6 +1483,23 @@ class DJ:
         ts = at or utcnow_iso()
         if (self.db.kv_get(self._RECENT_LISTEN_KEY) or "") < ts:
             self.db.kv_set(self._RECENT_LISTEN_KEY, ts)
+
+    def _recent_device_listen(self, now: datetime) -> bool:
+        """Whether a Device reported a listen whose own timestamp falls within
+        the 5 minutes before `now`. A listen stamped after `now` is not recent."""
+        raw = self.db.kv_get(self._RECENT_LISTEN_KEY)
+        if not raw:
+            return False
+        try:
+            listened_at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        if listened_at.tzinfo is None:
+            listened_at = listened_at.replace(tzinfo=timezone.utc)
+        now_utc = (now.astimezone(timezone.utc) if now.tzinfo is not None
+                   else now.astimezone().astimezone(timezone.utc))
+        delta = now_utc - listened_at
+        return timedelta() <= delta <= self._RECENT_LISTEN_WINDOW
 
     def apply_remote_action(self, episode_id: int, position: int,
                             total: int | None, at: str | None = None) -> None:
@@ -2446,7 +2464,7 @@ class DJ:
                 # A transient failure — e.g. the speaker isn't discoverable yet
                 # right after a reboot — must NOT mark the schedule fired, so the
                 # remaining grace-window ticks get a chance to retry.
-                if self._fire_wake():
+                if self._fire_wake(now):
                     self.db.set_last_fired(schedule["id"], now.date().isoformat())
 
     # ── status for the dashboard poll ─────────────────────────────────
@@ -2655,11 +2673,14 @@ class DJ:
             self._invalidate_player()
         return data
 
-    def _fire_wake(self) -> bool:
+    def _fire_wake(self, now: datetime | None = None) -> bool:
         """Attempt the wake fire. Returns True if the schedule should be marked
-        fired for today (success, or a terminal error that a retry wouldn't
-        fix), False if the failure is transient and a later tick within the
-        grace window should retry."""
+        fired for today (success, skipped for a recent Device listen, or a
+        terminal error that a retry wouldn't fix), False if the failure is
+        transient and a later tick within the grace window should retry."""
+        if self._recent_device_listen(now or datetime.now(timezone.utc)):
+            logger.info("wake: skipping — a Device reported a listen in the last 5 minutes")
+            return True
         player = self.get_player()
         if player is not None:
             # Bank where the listener is FIRST, off an untouched speaker.
