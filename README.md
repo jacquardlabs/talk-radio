@@ -18,7 +18,8 @@ speakers like a personal talk-radio station — forever.
    unplayed episode in rotation, so a multi-part story arrives 1 → 2 → 3.
 3. **News always plays first.** Feeds flagged "news" jump to the front of
    Up Next as they arrive, oldest first, and wait there until you play them,
-   drop them, or move them down.
+   drop them, or move them down. While an audiobook (*Book*) is on air,
+   nothing is staged behind it; news waits until the Book ends or is released.
 
 ## What you need
 
@@ -148,12 +149,20 @@ thumb-height; volume and *Off air* open as sheets above it:
    *Add to rotation*; to add many at once, *Open the archive in Review*
    lists that show's archive there, even for news or a turned-off show.
    *Archive*, in an unplayed episode's menu, takes one out of
-   rotation; *Mark heard*, there or on a *Missed* one, counts it as a listen. *Play next* queues an
+   rotation; *Mark heard*, there or on a *Missed* one, counts it as a listen;
+   *Start over* clears a saved place. *Play next* queues an
    episode after the current track, *Play now* interrupts, and *Play last*
-   queues it at the end of Up Next; all three work on any episode
-   regardless of status, and turn the station on air if it is off. Fresh news
+   queues it at the end of Up Next; all three work on any ordinary episode
+   regardless of status, and turn the station on air if it is off (while a
+   Book is on air or held, *Play next* and *Play last* edit the saved Up Next
+   without disturbing the speaker). Fresh news
    still outranks them: within 15 seconds it takes the slot after the current
-   track, ahead of anything you placed there. An episode
+   track, ahead of anything you placed there. A station marked as a **Series**
+   (set automatically for serial feeds on a trusted origin, or toggled in
+   *Settings*) stays out of rotation, Review, and Up Next: its **Books** list
+   first to last, play only by *Play now* alone on the speaker, keep their
+   place across pauses, reboots, Skip, Archive, and Mark heard, and clear it
+   only on finishing or *Start over*. An episode
    whose title carries a part marker also offers *Queue story* — every
    unheard part of that story, appended in order. The search box above the
    shelves narrows the stations and lists matching episodes from every
@@ -304,9 +313,12 @@ seconds. That pass downloads and queues nothing.
 Firing refreshes feeds first, so headlines published 20 minutes earlier are
 included. If the station was paused mid-episode the night before, the morning
 runs fresh news → the interrupted episode at its saved position → normal
-rotation. If you were **already listening** when the alarm came due, it gathers
+rotation; a paused or held Book is released with its place intact so Up Next
+starts instead. If you were **already listening** (to a show or a Book) when
+the alarm came due, it gathers
 the speakers and leaves playback where it is, queueing the headlines as the
-next track instead of restarting what you are in the middle of. `GRACE_MINUTES`
+next track for ordinary episodes instead of restarting what you are in the
+middle of. `GRACE_MINUTES`
 means a reboot at 08:03 still catches the 08:00 start, while a server down all
 morning stays quiet at 3 pm.
 
@@ -354,7 +366,7 @@ ones above have no page. To see the last 30 days, most frequent first:
     .venv/bin/pip install -r requirements-dev.txt
     .venv/bin/python -m pytest
 
-448 tests, no network and no speaker required: Sonos is faked at the
+826 tests, no network and no speaker required: Sonos is faked at the
 `sonos_ctl` seam (`tests/fake_player.py`) and feeds come from fixtures.
 
 `python tools/check_contrast.py` holds light and dark to the contrast the
