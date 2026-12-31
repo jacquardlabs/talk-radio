@@ -1362,3 +1362,574 @@ def test_defer_refuses_a_book_and_leaves_it_playing(db, cfg, player, dj) -> None
     assert player.queue[player.index]["uri"] == on_air["play_uri"]
     assert player.state == "PLAYING"
     assert not db.get_episode(on_air["id"])["pinned"]
+
+
+# ── a Book on air ─────────────────────────────────────────────────────
+def make_book(db: Database, place: int | None = 3600, n: int = 2) -> int:
+    book = db.episodes_for_feed(make_series(db, "saga", n))[-1]["id"]
+    if place is not None:
+        db.set_resume(book, place)
+    return book
+
+
+def only_on_speaker(db: Database, player: FakeSonosPlayer, book: int) -> bool:
+    return player.queue_uris() == [db.get_episode(book)["audio_url"]]
+
+
+def off_air_at(db: Database, player: FakeSonosPlayer, dj: DJ, place: int) -> list[int]:
+    """Off air with a few Episodes in Up Next, the head stopped at `place`."""
+    make_feed(db, "showa", 6)
+    dj.start()
+    player.listen(place)
+    dj.tick()
+    dj.tick()
+    dj.stop_off_air()
+    return db.up_next_order()
+
+
+def on_book(db: Database, player: FakeSonosPlayer, dj: DJ,
+            place: int = 3600) -> tuple[int, list[int]]:
+    """A Book playing at `place` over a saved Up Next. Returns both."""
+    order = off_air_at(db, player, dj, 720)
+    book = make_book(db, place)
+    assert dj.play_episode(book, "now") is None
+    player.listen(place)
+    dj.tick()
+    dj.tick()
+    return book, order
+
+
+def held_book(db: Database, player: FakeSonosPlayer, dj: DJ) -> tuple[int, list[int]]:
+    """The same Book paused, then lost to a speaker reboot."""
+    book, order = on_book(db, player, dj)
+    dj.pause()
+    player.reboot()
+    dj.tick()
+    assert db.kv_get("dj_state") == "stopped"
+    return book, order
+
+
+def test_play_now_off_air_on_an_episode_replaces_the_saved_head(
+        db, cfg, player, dj) -> None:
+    """An ordinary Episode's Play now, off air: the station starts, the saved
+    head is interrupted, and what followed it is staged behind the pick."""
+    order = off_air_at(db, player, dj, 720)
+    fid = make_feed(db, "showb", 1)
+    pick = db.episodes_for_feed(fid)[0]["id"]
+    assert dj.play_episode(pick, "now") is None
+    assert current_episode(db, player)["id"] == pick
+    dj.tick()
+    assert db.up_next_order() == [pick] + order[1:]
+    head = db.get_episode(order[0])  # back in rotation, its place let go
+    assert head["resume_seconds"] is None and not head["pinned"]
+
+
+def test_play_now_on_a_book_off_air_plays_only_the_book(db, cfg, player, dj) -> None:
+    order = off_air_at(db, player, dj, 720)
+    book = make_book(db, 3600)
+    assert dj.play_episode(book, "now") is None
+    assert only_on_speaker(db, player, book)
+    assert player.state == "PLAYING" and player.seeks[-1] == 3590
+    assert db.kv_get("dj_state") == "playing"
+    assert db.up_next_order() == order
+    assert db.get_episode(order[0])["resume_seconds"] == 720
+
+
+def test_play_now_on_a_book_off_air_ends_an_old_pause_and_timer(
+        db, cfg, player, dj) -> None:
+    off_air_at(db, player, dj, 720)
+    dj._set_paused(True)
+    db.kv_set("sleep_mode", "episode")
+    assert dj.play_episode(make_book(db), "now") is None
+    assert not dj._is_paused()
+    assert db.kv_get("sleep_mode") is None
+
+
+def test_play_now_on_a_book_holds_the_interrupted_episode_at_the_head(
+        db, cfg, player, dj) -> None:
+    make_feed(db, "showa", 3)
+    dj.start()
+    dj.tick()
+    a, b, c = db.up_next_order()
+    player.listen(600)
+    book = make_book(db)
+    assert dj.play_episode(book, "now") is None
+    assert only_on_speaker(db, player, book) and player.state == "PLAYING"
+    assert db.up_next_order() == [a, b, c]
+    row = db.get_episode(a)
+    assert row["resume_seconds"] == 600 and row["pinned"]
+
+
+def test_play_now_on_a_book_takes_a_place_to_start_from(db, cfg, player, dj) -> None:
+    book = make_book(db, None)
+    assert dj.play_episode(book, "now", 500) is None
+    assert player.seeks[-1] == 490
+
+
+def test_a_book_that_does_not_resolve_changes_nothing(
+        db, cfg, player, dj, monkeypatch) -> None:
+    make_feed(db, "showa", 3)
+    dj.start()
+    dj.tick()
+    order, staged = db.up_next_order(), player.queue_uris()
+    book = make_book(db)
+
+    def dead(url: str, user_agent: str) -> str:
+        raise OSError("no such host")
+
+    monkeypatch.setattr("audio.resolve_audio_url", dead)
+    assert dj.play_episode(book, "now") is not None
+    assert player.queue_uris() == staged and player.state == "PLAYING"
+    assert db.up_next_order() == order
+    row = db.get_episode(book)
+    assert row["status"] == "new" and row["resume_seconds"] == 3600
+
+
+def test_play_now_on_the_book_already_playing_leaves_it_there(
+        db, cfg, player, dj) -> None:
+    book, _ = on_book(db, player, dj)
+    player.listen(4000)
+    seeks = list(player.seeks)
+    assert dj.play_episode(book, "now") is None
+    assert player.seeks == seeks and player.position == 4000
+    dj.pause()
+    assert dj.play_episode(book, "now") is None
+    assert player.state == "PLAYING" and player.position == 4000
+
+
+@pytest.mark.parametrize("before", ["played", "archived", "skipped", "new"])
+def test_a_released_book_gets_its_status_back(db, cfg, player, dj, before) -> None:
+    book = make_book(db)
+    if before == "played":
+        db.mark_played(book, "2026-01-01T00:00:00Z")
+    elif before == "archived":
+        db.archive_episode(book)
+    elif before == "skipped":
+        db.mark_skipped(book)
+    assert dj.play_episode(book, "now") is None
+    assert db.get_episode(book)["status"] == "queued"
+    dj.tick()
+    dj.stop_off_air()
+    row = db.get_episode(book)
+    assert row["status"] == before
+    assert row["played_at"] == ("2026-01-01T00:00:00Z" if before == "played" else None)
+
+
+def test_stop_during_a_book_keeps_its_place_and_play_starts_up_next(
+        db, cfg, player, dj) -> None:
+    book, order = on_book(db, player, dj)
+    player.listen(5000)
+    dj.stop_off_air()
+    row = db.get_episode(book)
+    assert row["resume_seconds"] == 5000 and row["status"] == "new"
+    assert db.up_next_order() == order
+    assert dj.play() is None
+    assert current_episode(db, player)["id"] == order[0]
+    assert player.seeks[-1] == 710
+
+
+def test_the_sleep_timer_releases_a_book(db, cfg, player, dj) -> None:
+    book, order = on_book(db, player, dj)
+    player.duration = 72000
+    player.listen(5000)
+    db.kv_set("sleep_mode", "fade")
+    db.kv_set("sleep_remaining", "1")
+    dj.tick()
+    assert db.kv_get("dj_state") == "stopped"
+    row = db.get_episode(book)
+    assert row["status"] == "new" and row["resume_seconds"] == 5000
+    dj.play()
+    assert current_episode(db, player)["id"] == order[0]
+
+
+def test_play_now_on_an_episode_releases_the_book(db, cfg, player, dj) -> None:
+    book, order = on_book(db, player, dj)
+    player.listen(5000)
+    assert dj.play_episode(order[2], "now") is None
+    assert current_episode(db, player)["id"] == order[2]
+    row = db.get_episode(book)
+    assert row["status"] == "new" and row["resume_seconds"] == 5000
+    dj.tick()
+    assert db.up_next_order()[:3] == [order[2], order[0], order[1]]
+    assert len(player.queue) == len(order)  # Up Next is staged again behind it
+    dj.stop_off_air()
+    dj.play()
+    assert current_episode(db, player)["id"] == order[2]
+
+
+def test_play_now_on_an_episode_releases_a_held_book(db, cfg, player, dj) -> None:
+    book, order = held_book(db, player, dj)
+    assert dj.play_episode(order[2], "now") is None
+    assert current_episode(db, player)["id"] == order[2]
+    dj.stop_off_air()
+    dj.play()
+    assert current_episode(db, player)["id"] == order[2]
+    assert db.get_episode(book)["resume_seconds"] == 3600
+
+
+def test_play_now_on_a_second_book_releases_the_first(db, cfg, player, dj) -> None:
+    first, order = on_book(db, player, dj)
+    player.listen(5000)
+    second = next(e["id"] for e in db.episodes_for_feed(db.get_episode(first)["feed_id"])
+                  if e["id"] != first)
+    db.set_resume(second, 900)
+    assert dj.play_episode(second, "now") is None
+    assert only_on_speaker(db, player, second) and player.seeks[-1] == 890
+    row = db.get_episode(first)
+    assert row["status"] == "new" and row["resume_seconds"] == 5000
+    assert not row["pinned"]
+    assert db.up_next_order() == order
+
+
+def test_a_book_is_never_written_into_up_next_and_nothing_joins_it(
+        db, cfg, player, dj) -> None:
+    book, order = on_book(db, player, dj)
+    make_feed(db, "news", 2, is_news=True)
+    for second in range(5):
+        player.listen(4000 + second)
+        dj.tick()
+        assert only_on_speaker(db, player, book)
+        assert db.up_next_order() == order
+    assert db.get_episode(book)["resume_seconds"] == 4004
+
+
+@pytest.mark.parametrize("put", [on_book, held_book])
+def test_status_lists_the_saved_up_next_behind_a_book(db, cfg, player, dj, put) -> None:
+    book, order = put(db, player, dj)
+    make_feed(db, "news", 1, is_news=True)  # waits until the Book is done
+    data = dj.status()
+    assert [e["episode_id"] for e in data["up_next"]] == order
+    assert data["now_playing"]["episode_id"] == book
+    assert data["now_playing"]["position"] == 3600
+
+
+# ── resuming a Book ───────────────────────────────────────────────────
+def test_play_after_a_long_pause_resumes_the_book(
+        db, cfg, player, dj, monkeypatch) -> None:
+    book, order = on_book(db, player, dj)
+    player.listen(5000)
+    dj.pause()
+    db.kv_set("paused", (NOW - timedelta(hours=11)).isoformat())
+    monkeypatch.setattr("audio.resolve_audio_url",
+                        lambda url, user_agent: f"{url}?token=fresh")
+    assert dj.play() is None
+    assert player.queue_uris() == [db.get_episode(book)["audio_url"] + "?token=fresh"]
+    assert player.state == "PLAYING" and player.seeks[-1] == 4990
+    assert db.up_next_order() == order
+    dj.stop_off_air()
+    assert db.get_episode(book)["status"] == "new"  # not the re-staged 'queued'
+
+
+def test_play_restages_a_book_a_reboot_took_off_the_speaker(
+        db, cfg, player, dj) -> None:
+    book, _ = on_book(db, player, dj)
+    dj.pause()
+    player.reboot()
+    assert dj.play() is None
+    assert only_on_speaker(db, player, book)
+    assert player.state == "PLAYING" and player.seeks[-1] == 3590
+
+
+@pytest.mark.parametrize("verb", ["play", "pause", "stop_off_air"])
+def test_a_rebooted_speaker_at_the_top_of_a_book_does_not_lose_its_place(
+        db, cfg, player, dj, verb) -> None:
+    """The queue can survive the reboot, with the needle back at 0:00."""
+    book, _ = on_book(db, player, dj)
+    dj.pause()
+    player.state, player.position = "STOPPED", 0
+    getattr(dj, verb)()
+    if verb == "play":
+        assert player.seeks[-1] == 3590
+    else:
+        assert db.get_episode(book)["resume_seconds"] == 3600
+
+
+def test_a_book_survives_a_night_the_speaker_rebooted(db, cfg, player, dj) -> None:
+    book, order = on_book(db, player, dj)
+    dj.pause()
+    player.reboot()
+    for _ in range(20):
+        dj.tick()
+    assert db.kv_get("dj_state") == "stopped" and player.queue == []
+    assert db.get_episode(book)["status"] == "new"
+    assert dj.play() is None
+    assert only_on_speaker(db, player, book) and player.seeks[-1] == 3590
+    assert db.up_next_order() == order
+
+
+def test_a_book_is_held_when_another_app_takes_the_queue(db, cfg, player, dj) -> None:
+    book, order = on_book(db, player, dj)
+    db.archive_episode(order[-1])  # an unrelated status the stand-down leaves
+    player.hijack(["spotify:1", "spotify:2"])
+    dj.tick()
+    assert db.kv_get("dj_state") == "stopped"
+    row = db.get_episode(book)
+    assert row["status"] == "new" and row["resume_seconds"] == 3600
+    assert dj.status()["now_playing"]["episode_id"] == book
+    assert dj.play() is None
+    assert only_on_speaker(db, player, book)
+
+
+def test_a_held_book_keeps_the_status_it_went_on_air_with(db, cfg, player, dj) -> None:
+    book = make_book(db)
+    db.mark_played(book, "2026-01-01T00:00:00Z")
+    dj.play_episode(book, "now")
+    dj.pause()
+    player.reboot()
+    dj.tick()
+    assert db.get_episode(book)["status"] == "played"
+    dj.play()
+    dj.stop_off_air()
+    assert db.get_episode(book)["status"] == "played"
+
+
+def test_a_held_book_marked_heard_is_no_longer_what_play_resumes(
+        db, cfg, player, dj) -> None:
+    book, order = held_book(db, player, dj)
+    assert dj.drop_for_good(book) is None
+    assert dj.play() is None
+    assert current_episode(db, player)["id"] == order[0]
+    assert db.get_episode(book)["status"] == "played"
+
+
+# ── Up Next while a Book is on air or held ────────────────────────────
+@pytest.mark.parametrize("put", [on_book, held_book])
+class TestUpNextBehindABook:
+    """Every verb edits the saved order and leaves the speaker alone. The
+    tick after each one is what would undo a row that was not claimed."""
+
+    @staticmethod
+    def _settled(db, player, dj, book) -> list[int]:
+        speaker = player.queue_uris()
+        dj.tick()
+        assert player.queue_uris() == speaker
+        if db.kv_get("dj_state") == "playing":
+            assert only_on_speaker(db, player, book)
+        else:
+            assert speaker == []
+        assert book not in db.up_next_order()
+        return db.up_next_order()
+
+    @pytest.mark.parametrize("was", ["new", "archived", "played"])
+    @pytest.mark.parametrize("mode", ["next", "last"])
+    def test_play_next_and_last(self, db, cfg, player, dj, put, mode, was) -> None:
+        book, order = put(db, player, dj)
+        pick = db.episodes_for_feed(make_feed(db, "showb", 1))[0]["id"]
+        if was == "archived":
+            db.archive_episode(pick)
+        elif was == "played":
+            db.mark_played(pick, "2026-01-01T00:00:00Z")
+        assert dj.play_episode(pick, mode) is None
+        want = [pick] + order if mode == "next" else order + [pick]
+        assert self._settled(db, player, dj, book) == want
+        assert db.get_episode(pick)["pinned"]
+
+    def test_play_next_moves_a_row_already_there(self, db, cfg, player, dj, put) -> None:
+        book, order = put(db, player, dj)
+        assert dj.play_episode(order[2], "next") is None
+        assert self._settled(db, player, dj, book) == [
+            order[2], *order[:2], *order[3:]]
+
+    @pytest.mark.parametrize("start,to", [(0, 2), (3, 1), (1, 99)])
+    def test_reorder_lands_where_the_page_showed_it(
+            self, db, cfg, player, dj, put, start, to) -> None:
+        book, order = put(db, player, dj)
+        make_feed(db, "news", 1, is_news=True)
+        shown = [e["episode_id"] for e in dj.status()["up_next"]]
+        moved = shown.pop(start)
+        shown.insert(to, moved)
+        assert dj.move_in_queue(moved, to) is None
+        assert self._settled(db, player, dj, book) == shown
+        assert [e["episode_id"] for e in dj.status()["up_next"]] == shown
+
+    def test_reorder_and_drop_refuse_what_is_not_there(
+            self, db, cfg, player, dj, put) -> None:
+        book, order = put(db, player, dj)
+        assert "isn't in Up Next" in dj.move_in_queue(book, 0)
+        assert "isn't in Up Next" in dj.drop_from_queue(book)
+        assert self._settled(db, player, dj, book) == order
+
+    @pytest.mark.parametrize("disposition,status,review", [
+        ("later", "new", None), ("archive", "archived", None),
+        ("done", "played", "never"), ("heard", "played", None)])
+    def test_drop(self, db, cfg, player, dj, put, disposition, status, review) -> None:
+        book, order = put(db, player, dj)
+        assert dj.drop_from_queue(order[1], disposition) is None
+        assert self._settled(db, player, dj, book) == [order[0], *order[2:]]
+        row = db.get_episode(order[1])
+        assert row["status"] == status
+        if status == "played":
+            assert row["review"] == review
+
+    def test_refresh_all_keeps_the_pinned_rows(self, db, cfg, player, dj, put) -> None:
+        book, order = put(db, player, dj)
+        for i in order:
+            db.set_pinned(i, i == order[3])
+        assert dj.refresh_queue() is None
+        assert self._settled(db, player, dj, book) == [order[3]]
+        assert db.get_episode(order[1])["status"] == "new"
+
+    def test_queue_story(self, db, cfg, player, dj, put) -> None:
+        book, order = put(db, player, dj)
+        fid = db.add_feed("https://tales/rss", "tales", None, False)
+        for i in (1, 2, 3):
+            db.insert_episode(fid, f"t{i}", f"The Long Tale, Part {i}",
+                              f"https://cdn/tales/{i}.mp3",
+                              f"2026-01-0{i}T00:00:00Z")
+        parts = [e["id"] for e in db.episodes_for_feed(fid)][::-1]
+        assert dj.queue_story(parts[0]) is None
+        assert self._settled(db, player, dj, book) == order + parts
+
+    @pytest.mark.parametrize("decision,status", [
+        ("back_catalog", "archived"), ("never", "played")])
+    def test_a_review_removal(self, db, cfg, player, dj, put, decision, status) -> None:
+        book, order = put(db, player, dj)
+        assert dj.review_episodes(order[1:3], decision) == (2, 0)
+        assert self._settled(db, player, dj, book) == [order[0], *order[3:]]
+        assert {db.get_episode(i)["status"] for i in order[1:3]} == {status}
+
+
+def test_review_holds_back_the_book_on_air(db, cfg, player, dj) -> None:
+    book, order = on_book(db, player, dj)
+    assert dj.review_episodes([book, order[0]], "never") == (1, 1)
+    assert db.get_episode(book)["status"] == "queued"
+
+
+def test_a_device_finish_during_a_book_counts_as_heard(db, cfg, player, dj) -> None:
+    book, order = on_book(db, player, dj)
+    dj.report_from_device(order[1], 1800, "ended")
+    row = db.get_episode(order[1])
+    assert row["status"] == "played" and row["review"] is None
+    assert db.up_next_order() == [order[0], *order[2:]]
+    assert only_on_speaker(db, player, book)
+
+
+def test_skipping_a_book_plays_the_edited_up_next(db, cfg, player, dj) -> None:
+    """The session is rebuilt as going on air builds one: news, then the
+    saved order with everything done to it while the Book played."""
+    book, order = on_book(db, player, dj)
+    news = db.episodes_for_feed(make_feed(db, "news", 1, is_news=True))[0]["id"]
+    pick = db.episodes_for_feed(make_feed(db, "showb", 1))[0]["id"]
+    dj.play_episode(pick, "next")
+    dj.drop_from_queue(order[1], "archive")
+    db.kv_set("sleep_mode", "fade")
+    db.kv_set("sleep_remaining", "3000")
+    assert dj.skip_done() is None
+    wanted = [news, pick, order[0], *order[2:]]
+    assert player.queue_uris() == [db.get_episode(i)["audio_url"] for i in wanted]
+    assert player.state == "PLAYING" and player.index == 0
+    assert db.get_episode(book)["status"] == "played"
+    assert db.kv_get("sleep_mode") == "fade", "tonight's timer is still running"
+    dj.stop_off_air()
+    dj.play()
+    assert current_episode(db, player)["id"] == news
+
+
+def test_an_episode_on_air_whose_station_becomes_a_series_is_a_book_on_air(
+        db, cfg, player, dj) -> None:
+    fid = make_feed(db, "saga", 3)
+    make_feed(db, "showb", 5)
+    db.kv_set("last_feed_id", "2")  # so the Series-to-be goes on air first
+    dj.start()
+    on_air = current_episode(db, player)["id"]
+    dj.set_station_kind(fid, "series")
+    waiting = db.up_next_order()
+    make_feed(db, "news", 1, is_news=True)
+    player.listen(900)
+    dj.tick()
+    dj.tick()
+    assert only_on_speaker(db, player, on_air) and player.state == "PLAYING"
+    assert waiting and db.up_next_order() == waiting
+    dj.pause()
+    player.reboot()
+    dj.tick()
+    assert dj.play() is None
+    assert only_on_speaker(db, player, on_air) and player.seeks[-1] == 890
+
+
+def test_a_book_on_air_whose_series_becomes_a_station_is_an_episode_on_air(
+        db, cfg, player, dj) -> None:
+    book, order = on_book(db, player, dj)
+    dj.set_station_kind(db.get_episode(book)["feed_id"], "station")
+    dj.tick()
+    assert db.up_next_order()[:len(order) + 1] == [book] + order
+    assert len(player.queue) > 1 and player.position == 3600
+    dj.stop_off_air()
+    dj.play()
+    assert current_episode(db, player)["id"] == book
+
+
+def test_no_verb_puts_a_book_in_up_next(db, cfg, player, dj) -> None:
+    book, order = on_book(db, player, dj)
+    make_feed(db, "news", 2, is_news=True)
+    steps = [
+        lambda: dj.play_episode(book, "next"), lambda: dj.play_episode(book, "last"),
+        dj.defer_current, lambda: dj.pin_episode(book, True),
+        lambda: dj.queue_story(book), dj.pause, dj.play, dj.refresh_queue,
+        lambda: dj.move_in_queue(order[0], 1), dj.stop_off_air,
+        lambda: dj.play_episode(book, "now"), dj.pause, player.reboot, dj.tick,
+        lambda: dj.report_from_device(book, 700, "progress"), dj.play,
+        lambda: dj.play_episode(order[0], "now"),
+        lambda: dj.play_episode(book, "now"), dj.skip_later, dj.start,
+    ]
+    for step in steps:
+        step()
+        assert book not in db.up_next_order()
+        dj.tick()
+        assert book not in db.up_next_order()
+
+
+def test_a_station_made_a_series_is_a_book_on_air_at_once(
+        db, cfg, player, dj) -> None:
+    """Before any tick: nothing is left staged behind it, and a Play now on
+    something else releases it with its Place."""
+    fid = make_feed(db, "saga", 3)
+    make_feed(db, "showb", 5)
+    db.kv_set("last_feed_id", "2")
+    dj.start()
+    on_air = current_episode(db, player)["id"]
+    dj.tick()
+    player.listen(900)
+    dj.set_station_kind(fid, "series")
+    assert only_on_speaker(db, player, on_air)
+    waiting = db.up_next_order()
+    assert waiting
+    assert dj.play_episode(waiting[1], "now") is None
+    row = db.get_episode(on_air)
+    assert row["status"] == "new" and row["resume_seconds"] == 900
+
+
+def test_a_late_report_does_not_move_a_book_started_from_the_top(
+        db, cfg, player, dj) -> None:
+    """The phone reports the Episode the Book interrupted, before any tick has
+    named the Book as the one on air."""
+    make_feed(db, "showa", 3)
+    dj.start()
+    player.listen(600)
+    dj.tick()
+    interrupted = current_episode(db, player)["id"]
+    dj.play_episode(make_book(db, None), "now")
+    player.pause()
+    dj.report_from_device(interrupted, 700, "progress")
+    assert player.seeks == []
+    assert db.get_episode(interrupted)["resume_seconds"] == 700
+
+
+def test_skipping_a_book_with_no_other_stations_goes_off_air(
+        db, cfg, player, dj) -> None:
+    book = make_book(db, 1200)
+    assert dj.play_episode(book, "now") is None
+    assert dj.skip_done() is None
+    assert db.kv_get("dj_state") == "stopped"
+    assert player.state == "STOPPED" and player.queue == []
+
+
+def test_toggling_a_held_books_series_off_and_on_does_not_resurrect_it(
+        db, cfg, player, dj) -> None:
+    book, order = held_book(db, player, dj)
+    fid = db.get_episode(book)["feed_id"]
+    dj.set_station_kind(fid, "station")
+    dj.set_station_kind(fid, "series")
+    assert dj.play() is None
+    assert current_episode(db, player)["id"] == order[0]
+

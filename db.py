@@ -961,6 +961,14 @@ class Database:
                 "UPDATE episodes SET status='new', play_uri=NULL WHERE id=?", (episode_id,)
             )
 
+    def restore_status(self, episode_id: int, status: str) -> None:
+        """Hand a queued episode back the status it had before it was staged,
+        its place kept. One that has left 'queued' since keeps what it is."""
+        with self._conn() as c:
+            c.execute(
+                "UPDATE episodes SET status=?, play_uri=NULL"
+                " WHERE id=? AND status='queued'", (status, episode_id))
+
     def revert_all_queued(self) -> int:
         with self._conn() as c:
             cur = c.execute(

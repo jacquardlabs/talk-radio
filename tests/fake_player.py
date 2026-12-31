@@ -140,3 +140,11 @@ class FakeSonosPlayer:
         """Simulate someone starting Spotify: our queue is replaced."""
         self.queue = [{"uri": u, "title": "spotify", "show": ""} for u in uris]
         self.index = 0
+
+    def reboot(self) -> None:
+        """Simulate the speaker coming back from a power cut or a firmware
+        update: stopped, with nothing on its queue."""
+        self.queue = []
+        self.index = 0
+        self.position = 0
+        self.state = "STOPPED"
