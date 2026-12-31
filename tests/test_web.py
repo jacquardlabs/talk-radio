@@ -1623,6 +1623,10 @@ def test_status_exposes_book_chapters_and_board_scopes_scrubber(client) -> None:
 
     books_body = c.get("/books").data
     assert b"function bookChapterMeta(e)" in books_body
+    assert b"function bookChaptersPanel(e)" in books_body
+    assert b'data-book-chapters="${e.id}"' in books_body
+    assert b'data-play-chapter="${e.id}:${c[0]}"' in books_body
+
 
 
 
