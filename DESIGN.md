@@ -12,8 +12,9 @@ Defined once in `templates/base.html` across three synchronized blocks (`:root` 
 | Token | Role | Dark (Primary) | Light |
 |---|---|---|---|
 | `--paper` | Page ground | `#0e131b` | `#f2f1ed` |
-| `--panel` | Header, Now Playing deck, timeline blocks, menus, sheets, mobile dock | `#141b26` | `#ffffff` |
-| `--ink` | Primary copy, filled primary buttons, active switch tracks | `#eceae4` | `#121824` |
+| `--panel` | Header, Now Playing deck, timeline bar, menus, sheets, mobile dock | `#141b26` | `#ffffff` |
+| `--panel-raised` | Secondary buttons, count chips, raised controls | `#1c2536` | `#e7e8ec` |
+| `--ink` | Primary copy, filled primary buttons | `#eceae4` | `#121824` |
 | `--slate` | Secondary copy, durations, timestamps, resting controls | `#98a4b7` | `#505c6e` |
 | `--hair` | 1px hairlines, borders, track rails, button outlines | `#232e3f` | `#d4d7de` |
 | `--tally` | Live tally dot, active nav rule, News priority, destructive actions | `#f06457` | `#c43025` |
@@ -73,27 +74,33 @@ variable upright `wght` 100–900, SIL OFL 1.1, no external CDN requests).
 - **Artwork**: `96px` square (`8px` radius) in the Now Playing deck and Station sheet
   (`56px` on mobile); `40px` (`6px` radius) in Up Next rows; `1:1` bordered tiles (`8px` radius)
   on Stations and Books shelves.
-- **Controls**: Outlined pill buttons (`999px` radius, `>=44px` tap target), filled `--ink`
-  pill for primary actions (`Play`/`Pause`, active filter tabs), `10px` radius text inputs
-  and selects, inline `armed()` confirmation (`--tally` fill) for destructive actions.
-- **Mobile (`<=760px`)**: Single-row fixed bottom transport dock (`z-index: 20`) on On Air
+- **Controls (3-tier sharp vocabulary)**:
+  - **Geometry**: `8px` radius for buttons, inputs, custom `<select>` controls, and dropdown triggers; `6px` for micro-controls (`-15`/`+30`, row ghost buttons, badges, day chips). Desktop heights are `36px` (primary/secondary/inputs) and `30–32px` (utility/row actions), expanding to `>=44px` on `<=760px` touch viewports.
+  - **Tier 1 — Primary**: solid `--ink` fill, `--paper` text, `600` weight (`Play`/`Pause`, primary form submits).
+  - **Tier 2 — Secondary**: `--panel-raised` fill with `1px solid var(--hair)` border (`Skip`, `Off air`, `Rooms`, `Refresh all`, `+ Add station`).
+  - **Tier 3 — Ghost / row actions**: borderless and transparent at rest (`--ink` for primary row verbs, `--slate` for secondary/destructive verbs), revealing `--hover` wash (`6px` radius) on hover; destructive actions tint `--tally` on hover and fill `--tally` when `armed()`.
+  - **Switches & sliders**: `34×18px` switches (`--arc` fill when on, `--hair` when off, `14px` thumb); Scrubber and Volume share one `4px` `--hair` track, `--arc` fill, and `12px` `--arc` thumb.
+  - **Filter tabs & badges**: Review uses a hairline underline tab bar (`--arc` active bottom border); Stations artwork badges use translucent corner chips (`rgb(14 19 27 / .84)` dark, `rgb(255 255 255 / .90)` light, `6px` radius, `1px solid var(--hair)`).
+- **Mobile (`<=760px`)**: Single-row fixed bottom transport dock (`44px` controls, `z-index: 20`) on On Air
   and mini transport on Stations/Books; all dropdown flaps become bottom sheets (`z-index: 40`)
   above a dimmed scrim (`--scrim`); Station sheets open as full-screen layers (`z-index: 19`).
 
 ## Signature Move: Programme Timeline Bar (`#timeline`)
 
-Replaces the analog dial with a ~48px proportional horizontal programme strip positioned
-directly beneath the **Up next** header.
+Replaces the analog dial with a single hairline-framed ~48px proportional horizontal bar
+(`border: 1px solid var(--hair)`, `8px` radius, `--panel` fill) positioned directly beneath
+the **Up next** header.
 
-- **Proportions**: Each block's `flex-grow` scales with episode minutes (remaining time for
-  the live episode, total duration for upcoming slots, clamped to `12–120` minutes) with a
-  readable `112px` minimum width (`126px` on mobile). When queued items exceed viewport width,
-  the strip scrolls horizontally inside its own container without page-level overflow.
+- **Proportions**: Each segment's `flex-grow` scales with episode minutes (remaining time for
+  the live episode, total duration for upcoming slots, clamped to `12–120` minutes) with
+  `1px solid var(--hair)` vertical dividers and a readable `112px` minimum width (`124px` on mobile).
+  When queued items exceed viewport width, the bar scrolls horizontally inside its frame without
+  page-level overflow.
 - **Semantic top rule (`3px`)**:
-  - Live episode (`.tblock.live`): `--arc` blue rule, `--arc` time, `--ink` show name.
+  - Live episode (`.tblock.live`): `--arc` blue rule with subtle `--arc` wash, `--arc` time, `--ink` show name.
   - News (`.tblock.news`): `--tally` vermilion rule, `--tally` time, `--ink` show name.
   - Book (`.tblock.book`): muted `--arc` / `--slate` blend rule, `--ink` show name.
-  - Regular show (`.tblock`): `--hair` rule, `--slate` time and show name.
+  - Regular show (`.tblock`): transparent top rule, `--slate` time and show name.
 - **Empty / off-air state**: Hidden (`[hidden]`) whenever nothing is actively playing on a
   known schedule.
 

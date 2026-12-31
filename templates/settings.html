@@ -4,17 +4,46 @@
 
 {% block style %}
 /* ── settings: deciding what stays ─────────────────────────────────── */
-.review-head { margin: 28px 0 14px; }
+.review-head { margin: 28px 0 12px; }
 .review-head h1 { font-size: 26px; font-weight: 700; letter-spacing: -.02em; }
-.seg { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-.seg .n { font-family: var(--figures); font-variant-numeric: tabular-nums; font-weight: 400; }
-.review-note { color: var(--slate); font-size: 14px; margin-bottom: 14px; max-width: 72ch; }
-.review-filters { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
-.review-filters select { flex: 0 1 300px; min-width: 0; }
-.review-filters input { flex: 1 1 240px; min-width: 0; }
-.ep-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.seg {
+  display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 2px;
+  margin-bottom: 14px; border-bottom: 1px solid var(--hair); scrollbar-width: none;
+}
+.seg::-webkit-scrollbar { display: none; }
+.seg button.tab {
+  height: 40px; min-width: 0; padding: 0 14px; margin-bottom: -1px;
+  border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  background: transparent; color: var(--slate); font-size: 13.5px; font-weight: 500;
+  flex: none;
+}
+.seg button.tab:hover { color: var(--ink); background: transparent; border-bottom-color: transparent; }
+.seg button.tab.live {
+  color: var(--ink); font-weight: 600;
+  background: transparent; border-bottom-color: var(--arc);
+}
+.seg .n { margin-left: 4px; font-family: var(--figures); font-variant-numeric: tabular-nums; font-size: 12.5px; font-weight: 400; color: var(--slate); }
+.review-note { color: var(--slate); font-size: 13.5px; margin-bottom: 14px; max-width: 74ch; }
+.review-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.review-filters select { flex: 0 1 240px; min-width: 0; }
+.review-filters input { flex: 1 1 220px; min-width: 0; }
+#review-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: auto; }
+#review-pick button.tab {
+  height: 36px; padding: 0 10px; border-radius: 6px;
+  background: transparent; border-color: transparent; color: var(--slate); font-size: 13px;
+}
+#review-pick button.tab:hover { background: var(--hover); color: var(--ink); }
+.ep-actions { display: flex; flex-wrap: wrap; gap: 2px; justify-content: flex-end; }
+.ep-actions button.tab {
+  height: 30px; min-width: 30px; padding: 0 10px; border-radius: 6px;
+  background: transparent; border-color: transparent; color: var(--slate); font-size: 13px;
+}
+.ep-actions button.tab:first-child { color: var(--ink); }
+.ep-actions button.tab:hover { background: var(--hover); color: var(--ink); border-color: transparent; }
+.ep-actions button.tab.red { color: var(--slate); }
+.ep-actions button.tab.red:hover { color: var(--tally); background: color-mix(in srgb, var(--tally) 12%, transparent); }
+.ep-actions button.tab.armed, .ep-actions button.tab.armed:hover { background: var(--tally); color: var(--paper); border-color: var(--tally); }
 .ep-row .qmain .qdesc { margin: 6px 0 0; font-size: 14px; }
-#review-pick { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .bulk .tab:first-of-type { margin-right: auto; }
 .show-row { display: grid; grid-template-columns: 1fr auto; gap: 2px 16px; align-items: center; padding: 13px 0; border-top: 1px solid var(--hair); }
 .show-row .name { font-size: 15px; font-weight: 600; }
@@ -24,9 +53,12 @@
 @media (max-width: 760px) {
   .review-head { margin-top: 18px; }
   .review-head h1 { font-size: 22px; }
+  .seg button.tab { height: 44px; padding: 0 12px; }
   .review-filters select, .review-filters input { flex: 1 1 100%; width: 100%; }
+  #review-pick { width: 100%; margin-left: -10px; }
+  #review-pick button.tab, .ep-actions button.tab { height: 40px; min-height: 40px; }
   .ep-row.sel { grid-template-columns: 22px 1fr; }
-  .ep-row.sel .ep-actions { grid-column: 2; justify-content: flex-start; }
+  .ep-row.sel .ep-actions { grid-column: 2; justify-content: flex-start; margin: 4px 0 0 -10px; }
 }
 {% endblock %}
 
@@ -43,8 +75,8 @@
 <div class="review-filters" id="review-filters">
   <select id="review-show" aria-label="Show"><option value="">All shows</option></select>
   <input type="search" id="review-q" placeholder="Filter by title" aria-label="Filter by title">
+  <div id="review-pick"></div>
 </div>
-<div id="review-pick"></div>
 <div id="review-list"></div>
 <div id="review-pager"></div>
 <div class="bulk" id="review-bulk" data-dock></div>
