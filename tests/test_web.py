@@ -1527,3 +1527,19 @@ def test_start_over_route_and_button(client) -> None:
     board_body = c.get("/").data
     assert b'/start_over">Start over' in _js_function(board_body, b"rowMenu")
 
+
+def test_feed_episodes_carries_audio_url_place_place_at_and_is_news(client) -> None:
+    c, db, _ = client
+    news_fid = db.add_feed("https://news/rss", "News", None, is_news=True)
+    db.insert_episode(news_fid, "n1", "Headline", "https://cdn/news/1.mp3",
+                      "2026-01-01T00:00:00Z")
+    nid = db.episodes_for_feed(news_fid)[0]["id"]
+    db.set_resume(nid, 95, "2026-09-08T10:00:00Z")
+
+    [ep] = c.get(f"/api/feeds/{news_fid}/episodes").get_json()["episodes"]
+    assert ep["audio_url"] == "https://cdn/news/1.mp3"
+    assert ep["place"] == 95
+    assert ep["place_at"] == "2026-09-08T10:00:00Z"
+    assert ep["is_news"] is True
+
+

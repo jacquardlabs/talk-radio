@@ -690,3 +690,89 @@ def test_warm_next_start_excludes_a_paused_book(wake_env, monkeypatch) -> None:
     assert db.get_episode(book)["audio_url"] not in seen
     assert seen
 
+
+# ── wake schedule skips for a recent Device listen ────────────────────
+def _utc_iso(dt: datetime) -> str:
+    aware = dt.astimezone(timezone.utc) if dt.tzinfo else dt.astimezone().astimezone(timezone.utc)
+    return aware.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@pytest.mark.parametrize("now_val", [
+    MON_0803,
+    MON_0803.astimezone(),
+    MON_0803.replace(tzinfo=timezone.utc),
+], ids=["naive-local", "aware-local", "aware-utc"])
+def test_wake_skips_for_recent_device_listen_and_spends_the_day(
+        wake_env, now_val) -> None:
+    db, dj, player = wake_env
+    ep = db.episodes_with_status("new")[0]["id"]
+    dj.report_from_device(ep, 300, "progress",
+                          at=_utc_iso(now_val - timedelta(minutes=2)))
+    make_schedule(db)
+
+    # Raising player proves the skipped wake never even contacts Sonos.
+    dj.get_player = lambda: (_ for _ in ()).throw(AssertionError("touched speaker"))
+    dj.check_schedules(now=now_val)
+    assert db.list_schedules()[0]["last_fired_date"] == now_val.date().isoformat()
+
+    # Three minutes later (still within grace, now past 5 min since listen):
+    # firing is already spent for the day.
+    dj.get_player = lambda: player
+    dj.check_schedules(now=now_val + timedelta(minutes=4))
+    assert player.state != "PLAYING"
+
+
+def test_wake_fires_when_device_listen_is_older_than_five_minutes(wake_env) -> None:
+    db, dj, player = wake_env
+    ep = db.episodes_with_status("new")[0]["id"]
+    dj.report_from_device(ep, 300, "progress",
+                          at=_utc_iso(MON_0803 - timedelta(minutes=6)))
+    make_schedule(db)
+
+    dj.check_schedules(now=MON_0803)
+    assert player.state == "PLAYING"
+
+
+@pytest.mark.parametrize("event", ["heard", "start_over"])
+def test_wake_fires_after_recent_heard_or_start_over(wake_env, event) -> None:
+    db, dj, player = wake_env
+    ep = db.episodes_with_status("new")[0]["id"]
+    dj.report_from_device(ep, 0, event,
+                          at=_utc_iso(MON_0803 - timedelta(minutes=1)))
+    make_schedule(db)
+
+    dj.check_schedules(now=MON_0803)
+    assert player.state == "PLAYING"
+
+
+def test_wake_skip_for_recent_listen_does_not_release_paused_book(wake_env) -> None:
+    db, dj, player = wake_env
+    book = add_book_series(db, 3600)
+    assert dj.play_episode(book, "now") is None
+    player.listen(4000)
+    dj.tick()
+    dj.pause()
+    other = db.episodes_with_status("new")[0]["id"]
+    dj.report_from_device(other, 200, "progress",
+                          at=_utc_iso(MON_0803 - timedelta(minutes=2)))
+    make_schedule(db)
+
+    dj.check_schedules(now=MON_0803)
+
+    assert player.state == "PAUSED_PLAYBACK"
+    assert db.kv_get(dj._BOOK_KEY) is not None
+    assert db.get_episode(book)["status"] == "queued"
+    assert db.list_schedules()[0]["last_fired_date"] == MON_0803.date().isoformat()
+
+
+def test_wake_fires_when_device_listen_is_stamped_after_now(wake_env) -> None:
+    db, dj, player = wake_env
+    ep = db.episodes_with_status("new")[0]["id"]
+    dj.report_from_device(ep, 300, "progress",
+                          at=_utc_iso(MON_0803 + timedelta(minutes=1)))
+    make_schedule(db)
+
+    dj.check_schedules(now=MON_0803)
+    assert player.state == "PLAYING"
+
+

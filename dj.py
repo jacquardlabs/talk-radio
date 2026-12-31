@@ -1473,6 +1473,33 @@ class DJ:
     # finished. Matches the slack AntennaPod itself applies (its default
     # "smart mark as played" is 30s) with room either side.
     _REMOTE_DONE_SLACK = 60
+    _RECENT_LISTEN_KEY = "last_device_listen_at"
+    _RECENT_LISTEN_WINDOW = timedelta(minutes=5)
+
+    def _record_device_listen(self, at: str | None) -> None:
+        """Remember the newest listen timestamp reported by a Device (progress,
+        ended, or skip) so wake schedules can stay quiet while the listener is
+        actively listening on a Device."""
+        ts = at or utcnow_iso()
+        if (self.db.kv_get(self._RECENT_LISTEN_KEY) or "") < ts:
+            self.db.kv_set(self._RECENT_LISTEN_KEY, ts)
+
+    def _recent_device_listen(self, now: datetime) -> bool:
+        """Whether a Device reported a listen whose own timestamp falls within
+        the 5 minutes before `now`. A listen stamped after `now` is not recent."""
+        raw = self.db.kv_get(self._RECENT_LISTEN_KEY)
+        if not raw:
+            return False
+        try:
+            listened_at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        if listened_at.tzinfo is None:
+            listened_at = listened_at.replace(tzinfo=timezone.utc)
+        now_utc = (now.astimezone(timezone.utc) if now.tzinfo is not None
+                   else now.astimezone().astimezone(timezone.utc))
+        delta = now_utc - listened_at
+        return timedelta() <= delta <= self._RECENT_LISTEN_WINDOW
 
     def apply_remote_action(self, episode_id: int, position: int,
                             total: int | None, at: str | None = None) -> None:
@@ -1487,17 +1514,20 @@ class DJ:
         the position landed. `at` is when the phone says it got there
         ('...Z'); a late upload must not beat a place banked since."""
         finished = total is not None and total - position <= self._REMOTE_DONE_SLACK
-        self._apply_listen(episode_id, position, finished, at=at)
+        self._apply_listen(episode_id, position,
+                           "ended" if finished else "progress", at=at)
 
-    def report_from_device(self, episode_id: int, position: int,
-                           event: Literal["progress", "ended", "skip"]) -> None:
-        """A playback report from a browser playing Up Next itself ("Play on
-        this device"). The browser knows when a track ended, so unlike the
-        phone it says so: a progress report in an episode's last minute is
-        not a finish, and an ended stream with no known length still is.
-        Skip marks it the way Skip on air does — dismissed, not heard."""
-        self._apply_listen(episode_id, position, event != "progress",
-                           never=event == "skip")
+    def report_from_device(
+        self, episode_id: int, position: int,
+        event: Literal["progress", "ended", "skip", "heard", "start_over"],
+        at: str | None = None, duration: int | None = None,
+    ) -> None:
+        """A playback report from a Device (browser or phone app). Unlike
+        gpodder, a Device names the event explicitly, may carry a duration to
+        fill an unknown length, and records a recent-listen timestamp for
+        progress, ended, and skip."""
+        self._apply_listen(episode_id, position, event, at=at,
+                           duration=duration, from_device=True)
 
     @staticmethod
     def _is_stale(episode, at: str | None) -> bool:
@@ -1533,27 +1563,32 @@ class DJ:
             self._set_paused(False)
             self._sleep_clear()
 
-    def _apply_listen(self, episode_id: int, position: int, finished: bool,
-                      never: bool = False, at: str | None = None) -> None:
+    def _apply_listen(
+        self, episode_id: int, position: int,
+        event: Literal["progress", "ended", "skip", "heard", "start_over"],
+        at: str | None = None, duration: int | None = None,
+        from_device: bool = False,
+    ) -> None:
         """Bank a listen that happened somewhere other than the speaker:
-        a resume position, or the episode heard and out of Up Next.
+        a resume position, start over, or the episode heard/skipped and out
+        of Up Next.
 
-        Off air, a resume also puts the episode at the head of the saved Up
-        Next, pinned: whatever you were last listening to, on the phone or in
-        a browser, is what the next device — browser or speakers — picks up.
-        On air the speakers' own list stands; only the place is kept.
+        Off air, a progress listen to an ordinary unheard Episode also puts
+        it at the head of the saved Up Next, pinned. A Book, or a Heard or
+        Archived Episode, banks its Place without changing status or leading
+        Up Next; `ended` on an Archived Episode marks it Heard.
 
         A report older than what the episode has banked since (`at` older than
         resume_at, or not newer than played_at) is stale and dropped before
-        every branch, including the paused-speaker settle. A progress report
-        leads Up Next only if it is newer than the head's place and not a Book."""
+        every branch, including the paused-speaker settle."""
         with self._lock:
             episode = self.db.get_episode(episode_id)
-            if episode is None or episode["status"] in ("played", "archived"):
+            if episode is None:
                 return
-            if self._is_stale(episode, at):
-                logger.info("ignoring a stale remote report for %s", episode_id)
-                return
+            if duration is not None and duration > 0:
+                self.db.set_duration_if_unknown(episode_id, int(duration))
+            if from_device and event in ("progress", "ended", "skip"):
+                self._record_device_listen(at)
             on_air = self.db.kv_get("dj_state") == "playing"
             if on_air:
                 player = self.get_player()
@@ -1577,7 +1612,10 @@ class DJ:
                         logger.info("ignoring remote report for the episode playing (%s)",
                                     episode_id)
                         return
-                    if not finished:
+                    if self._is_stale(episode, at):
+                        logger.info("ignoring a stale remote report for %s", episode_id)
+                        return
+                    if event == "progress":
                         try:
                             player.seek_seconds(max(0, position))
                         except Exception:
@@ -1588,19 +1626,40 @@ class DJ:
                         logger.info("moved the paused speaker to a remote place (%s at %ss)",
                                     episode["id"], position)
                         return
-                    self._retire_paused_current(player, episode, matches, cur_idx,
-                                                never=never, at=at)
+                    if event == "start_over":
+                        try:
+                            player.seek_seconds(0)
+                        except Exception:
+                            logger.exception("could not reset the paused speaker")
+                            self._invalidate_player()
+                            return
+                        self.db.set_resume(episode["id"], None)
+                        self._resume_tracking_episode_id = str(episode["id"])
+                        return
+                    self._retire_paused_current(
+                        player, episode, matches, cur_idx,
+                        never=event in ("skip", "heard"), at=at)
                     return
                 if player is None and self.db.kv_get("resume_episode_id") == str(episode_id):
                     logger.info("ignoring remote report for the episode on air (%s)",
                                 episode_id)
                     return
-            if not finished:
+            if self._is_stale(episode, at):
+                logger.info("ignoring a stale remote report for %s", episode_id)
+                return
+            if event == "start_over":
+                self.db.set_resume(episode_id, None)
+                if not on_air and self.db.kv_get("resume_episode_id") == str(episode_id):
+                    self.db.kv_del("resume_episode_id")
+                return
+            if event == "progress":
                 self.db.set_resume(episode_id, max(0, position), at)
                 if (not on_air and position > 0 and self._newer_than_head(at)
-                        and not self._is_book(episode)):  # a Book only keeps its Place
+                        and not self._is_book(episode)
+                        and episode["status"] not in ("played", "archived")):
                     self._lead_up_next(episode)
                 return
+            never = event in ("skip", "heard")
             # Only on air is a queued episode really on the speaker. Off air
             # the speaker still holds the last session's tracks, but start()
             # throws them away, and dropping one there would top up a stopped
@@ -1610,7 +1669,7 @@ class DJ:
                         and self.drop_from_queue(
                             episode_id, "done" if never else "heard", at=at) is None):
                     return
-            self._finish(episode, never, at=at)
+            self._finish(episode, never=never, at=at)
             # Out of the saved order explicitly, as every removal is: status
             # alone would put it back the moment Undo or Keep made it 'new'.
             self.db.remove_from_up_next(episode_id)
@@ -1648,22 +1707,220 @@ class DJ:
         current = matches[cur_idx] if cur_idx < len(matches) else None
         return current is not None and current["id"] == episode_id
 
-    def queue_rotation_pick(self) -> str | None:
-        """Add the rotation's next pick to the end of the saved Up Next, for
-        a browser playing it off air: with Sonos off there is no _top_up to
-        keep the list from running dry. Rung 6 of the ladder, the same pick
-        a top-up makes, and claimed the way _claim_batch claims one, so the
-        next ask cannot hand back the same episode. On air the speaker's own
-        top-up owns the list, so this declines."""
+    def next_for_device(self, count: int = 1) -> tuple[list, str | None]:
+        """Hand a Device more Episodes to play, capped at queue_ahead.
+
+        Off air: appends up to `count` Rotation picks (never a Book) to the
+        saved Up Next and returns them.
+        Speakers paused: picks nothing new; returns the Episodes behind the
+        paused needle (or the saved Up Next when paused on a Book).
+        Speakers playing: refused."""
+        limit = max(1, min(int(count), self.cfg.queue_ahead))
         with self._lock:
             if self.db.kv_get("dj_state") == "playing":
-                return "The speakers have the station"
-            episode = pick_next(self.db, retry_cutoff_iso(self._RETRY_COOLDOWN_MINUTES))
+                player = self.get_player()
+                playing = (not self._is_paused()
+                           or (player is not None and self._transport_live(player)))
+                if playing:
+                    return [], "The speakers have the station"
+                if self._book_on_air() is not None:
+                    return [ep for ep in self._waiting() if not self._is_book(ep)], None
+                if player is not None:
+                    try:
+                        _, matches, cur_idx, _cur = self._match_queue(player)
+                        current_id = (matches[cur_idx]["id"]
+                                      if cur_idx < len(matches) and matches[cur_idx] is not None
+                                      else None)
+                        behind = [m for m in matches[cur_idx + 1:]
+                                  if m is not None and not self._is_book(m)]
+                        seen = {ep["id"] for ep in behind}
+                        tail = [ep for ep in self._waiting()
+                                if ep["id"] not in seen
+                                and ep["id"] != current_id
+                                and not self._is_book(ep)]
+                        return behind + tail, None
+                    except Exception:
+                        logger.exception("device next: cannot read paused speaker")
+                        self._invalidate_player()
+                rid = self.db.kv_get("resume_episode_id")
+                return [ep for ep in self._waiting()
+                        if not self._is_book(ep) and str(ep["id"]) != rid], None
+            cutoff = retry_cutoff_iso(self._RETRY_COOLDOWN_MINUTES)
+            picked_ids: list[int] = []
+            for _ in range(limit):
+                episode = pick_next(self.db, cutoff)
+                if episode is None:
+                    break
+                self.db.mark_queued(episode["id"], None)
+                picked_ids.append(int(episode["id"]))
+            if not picked_ids:
+                return [], "Nothing to play — add a station first"
+            self.db.set_up_next(self.db.up_next_order() + picked_ids)
+            return self.db.episodes_by_ids(picked_ids), None
+
+    def queue_rotation_pick(self) -> str | None:
+        """Add the rotation's next pick to the end of the saved Up Next."""
+        _, error = self.next_for_device(1)
+        return error
+
+    def edit_up_next_from_device(
+        self, action: Literal["next", "last", "move"], episode_id: int,
+        *, playing_id: int | None = None, to: int | None = None,
+    ) -> str | None:
+        """Edit Up Next from a Device. Off air (and behind a Book) this writes
+        the saved order only and never wakes or touches the speakers. On air
+        without a Book it delegates to the existing speaker verbs."""
+        with self._lock:
+            episode = self.db.get_episode(episode_id)
             if episode is None:
-                return "Nothing to play — add a station first"
-            self.db.mark_queued(episode["id"], None)
-            self.db.set_up_next(self.db.up_next_order() + [episode["id"]])
+                return "no such episode"
+            if self._is_book(episode):
+                return self._BOOK_ONLY_PLAYS_NOW
+            if self.db.kv_get("dj_state") == "playing" and self._book_on_air() is None:
+                if action == "next":
+                    return self.play_episode(episode_id, "next")
+                if action == "last":
+                    return self.play_episode(episode_id, "last")
+                return self.move_in_queue(episode_id, int(to or 0))
+            if action == "move":
+                order = [ep["id"] for ep in self._waiting()]
+                if episode_id not in order:
+                    return "That episode isn't in Up Next"
+                order.remove(episode_id)
+                order.insert(max(0, int(to or 0)), episode_id)
+                self.db.set_up_next(order)
+                return None
+            if action == "last":
+                self._save_in_up_next([episode], lead=False)
+                self.db.set_pinned(episode_id, True)
+                return None
+            if episode["status"] != "queued":
+                self.db.mark_queued(episode_id, None)
+            rest = [ep["id"] for ep in self._waiting() if ep["id"] != episode_id]
+            if (playing_id is not None and rest[:1] == [playing_id]
+                    and episode_id != playing_id):
+                self.db.set_up_next([playing_id, episode_id] + rest[1:])
+            else:
+                self.db.set_up_next([episode_id] + rest)
+            self.db.set_pinned(episode_id, True)
             return None
+
+    def _restage_paused_episode(self, player, episode) -> str | None:
+        """Re-stage an ordinary Episode that was paused past the stale limit
+        without inserting news ahead of it or overwriting its banked Place."""
+        self._sleep_clear()
+        waiting = [ep for ep in self._waiting() if not self._is_book(ep)]
+        ordered = [episode] + [ep for ep in waiting if ep["id"] != episode["id"]]
+        window = ordered[:self.cfg.queue_ahead]
+        player.clear_queue()
+        resolved, failed = self._stage_batch(window, player)
+        for ep in failed:
+            self.db.mark_skipped(ep["id"])
+        for ep, uri, local_path in resolved:
+            self._enqueue(player, ep, staged=(uri, local_path))
+        self._top_up(player, 0, {ep["id"] for ep in window})
+        if player.queue_length() == 0:
+            self.db.kv_set("dj_state", "stopped")
+            self._set_paused(False)
+            return "Nothing to play — add a station first"
+        self._mark_transport_cmd()
+        player.play_from_queue(0)
+        self.db.kv_set("dj_state", "playing")
+        self._set_paused(False)
+        try:
+            _q, matches, cur_idx, _cur = self._match_queue(player)
+            self._bank_order(matches, cur_idx)
+        except Exception:
+            logger.exception("to_speakers: could not bank Up Next")
+        self._resume_tracking_episode_id = None
+        self._seek_to_pending_resume(player)
+        return None
+
+    def to_speakers(self, episode_id: int, position: int,
+                    at: str | None = None) -> str | None:
+        """Play on speakers: move listening from a Device to the speakers in
+        one request, carrying its Place under the newest-wins rule."""
+        with self._lock:
+            episode = self.db.get_episode(episode_id)
+            if episode is None:
+                return "no such episode"
+            player = self.get_player()
+            if player is None:
+                return self._NO_SPEAKER
+            if at is None or (episode["resume_at"] or "") <= at:
+                self.db.set_resume(episode_id, max(0, position), at)
+                episode = self.db.get_episode(episode_id)
+            place = episode["resume_seconds"]
+            on_air = self.db.kv_get("dj_state") == "playing"
+            if on_air and self._at_needle(player, episode_id):
+                transport = player.transport_state()
+                if transport not in self._LIVE_TRANSPORT:
+                    if transport == "PAUSED_PLAYBACK" and not self._pause_is_stale():
+                        if place is not None:
+                            player.seek_seconds(max(0, int(place)))
+                        player.play()
+                        self._set_paused(False)
+                        self._resume_tracking_episode_id = str(episode_id)
+                        self.db.kv_set("resume_episode_id", str(episode_id))
+                        return None
+                    if self._is_book(episode):
+                        self._sleep_clear()
+                        return self._play_book(player, episode)
+                    return self._restage_paused_episode(player, episode)
+            if self._is_book(episode):
+                return self.play_episode(episode_id, "now")
+            if episode["status"] in ("archived", "played"):
+                error = self.play_episode(episode_id, "now", resume=place)
+                if error is None:
+                    self._seek_to_pending_resume(player)
+                return error
+            if not on_air:
+                self._save_in_up_next([episode], lead=True)
+                self.db.set_pinned(episode_id, True)
+                return self.start()
+            error = self.play_episode(episode_id, "now", resume=place)
+            if error is None:
+                self._seek_to_pending_resume(player)
+            return error
+
+    def take_over(self) -> tuple[sqlite3.Row | None, int, str, str | None]:
+        """Continue here: pause the speakers when on air and return the
+        Episode with its banked Place and server clock; off air, pause nothing
+        and return the head of Up Next."""
+        with self._lock:
+            if self.db.kv_get("dj_state") == "playing":
+                player = self.get_player()
+                if player is None:
+                    return None, 0, utcnow_iso(), self._NO_SPEAKER
+                try:
+                    _, matches, cur_idx, cur = self._match_queue(player)
+                except Exception:
+                    logger.exception("take_over: cannot read player state")
+                    self._invalidate_player()
+                    return None, 0, utcnow_iso(), "Speaker unreachable"
+                episode = matches[cur_idx] if cur_idx < len(matches) else None
+                if episode is None:
+                    return None, 0, utcnow_iso(), "Current track isn't a station episode"
+                err = self.pause()
+                if err is not None:
+                    return None, 0, utcnow_iso(), err
+                now_iso = utcnow_iso()
+                fresh = self.db.get_episode(episode["id"]) or episode
+                position = (int(fresh["resume_seconds"])
+                            if fresh["resume_seconds"] is not None
+                            else (int(cur.position) if cur is not None else 0))
+                return fresh, position, now_iso, None
+            now_iso = utcnow_iso()
+            news = self.db.fresh_news()
+            leading = {ep["id"] for ep in news}
+            up_next = news + [
+                ep for ep in self._waiting()
+                if ep["id"] not in leading and not self._is_book(ep)
+            ]
+            if not up_next:
+                return None, 0, now_iso, None
+            head = up_next[0]
+            return head, int(head["resume_seconds"] or 0), now_iso, None
 
     def unskip_on_device(self, episode_id: int, position: int) -> str | None:
         """Undo a Skip a browser made off air: back in rotation, at its place,
@@ -2207,14 +2464,73 @@ class DJ:
                 # A transient failure — e.g. the speaker isn't discoverable yet
                 # right after a reboot — must NOT mark the schedule fired, so the
                 # remaining grace-window ticks get a chance to retry.
-                if self._fire_wake():
+                if self._fire_wake(now):
                     self.db.set_last_fired(schedule["id"], now.date().isoformat())
 
     # ── status for the dashboard poll ─────────────────────────────────
-    def status(self) -> dict:
-        now = datetime.now().astimezone()
+    def stations_list(self) -> list[dict]:
+        """Every Station and Series with counts and failure tallies, read from
+        the database alone. Shared by GET /api/feeds and GET /api/status."""
         counts = self.db.counts_by_feed()
         failures = self.db.failure_counts_by_feed()
+        return [
+            {
+                "id": f["id"], "title": f["title"], "url": f["url"],
+                "image_url": f["image_url"],
+                "description": f["description"],
+                "is_news": bool(f["is_news"]), "enabled": bool(f["enabled"]),
+                "kind": f["kind"],
+                "category_id": f["category_id"],
+                "skip_titles": skip_titles_of(f),
+                "counts": {s: counts.get(f["id"], {}).get(s, 0)
+                           for s in ("new", "queued", "played", "skipped", "archived")},
+                "failures": failures.get(f["id"], 0),
+            }
+            for f in self.db.list_feeds()
+        ]
+
+    def snapshot_rows(self) -> tuple[dict, list, list, list, dict]:
+        """Everything GET /device/snapshot shows, read from the database alone
+        under the lock so it never contacts a speaker."""
+        with self._lock:
+            feeds_list = self.db.list_feeds()
+            feeds_by_id = {f["id"]: f for f in feeds_list}
+            dj_state = self.db.kv_get("dj_state")
+            book = self._book_on_air()
+            if dj_state == "playing":
+                state = "paused" if self._is_paused() else "playing"
+                if book is not None:
+                    ep_id: int | None = int(book["id"])
+                else:
+                    raw_rid = self.db.kv_get("resume_episode_id")
+                    if (raw_rid and raw_rid.isdigit()
+                            and self.db.get_episode(int(raw_rid)) is not None):
+                        ep_id = int(raw_rid)
+                    else:
+                        waiting = [ep for ep in self._waiting() if not self._is_book(ep)]
+                        ep_id = int(waiting[0]["id"]) if waiting else None
+            else:
+                state = "off"
+                ep_id = int(book["id"]) if book is not None else None
+            speakers = {"state": state, "episode_id": ep_id}
+            if dj_state != "playing" and book is None:
+                news = self.db.fresh_news()
+                leading = {ep["id"] for ep in news}
+                up_next = news + [
+                    ep for ep in self._waiting()
+                    if ep["id"] not in leading and not self._is_book(ep)
+                ]
+            else:
+                up_next = [ep for ep in self._waiting() if not self._is_book(ep)]
+            in_progress = self.db.episodes_with_place()
+            series = [
+                (f, self.db.books_for_series(f["id"]))
+                for f in feeds_list if f["kind"] == "series"
+            ]
+            return speakers, up_next, in_progress, series, feeds_by_id
+
+    def status(self) -> dict:
+        now = datetime.now().astimezone()
         schedules = self.db.list_schedules()
         data: dict = {
             "dj_state": self.db.kv_get("dj_state") or "stopped",
@@ -2222,21 +2538,7 @@ class DJ:
             "speaker": None,
             "now_playing": None,
             "up_next": [],
-            "stations": [
-                {
-                    "id": f["id"], "title": f["title"], "url": f["url"],
-                    "image_url": f["image_url"],
-                    "description": f["description"],
-                    "is_news": bool(f["is_news"]), "enabled": bool(f["enabled"]),
-                    "kind": f["kind"],
-                    "category_id": f["category_id"],
-                    "skip_titles": skip_titles_of(f),
-                    "counts": {s: counts.get(f["id"], {}).get(s, 0)
-                               for s in ("new", "queued", "played", "skipped", "archived")},
-                    "failures": failures.get(f["id"], 0),
-                }
-                for f in self.db.list_feeds()
-            ],
+            "stations": self.stations_list(),
             "schedules": [
                 {"id": s["id"], "time": s["time"],
                  "days": sorted(parse_days(s["days"])), "enabled": bool(s["enabled"])}
@@ -2371,11 +2673,14 @@ class DJ:
             self._invalidate_player()
         return data
 
-    def _fire_wake(self) -> bool:
+    def _fire_wake(self, now: datetime | None = None) -> bool:
         """Attempt the wake fire. Returns True if the schedule should be marked
-        fired for today (success, or a terminal error that a retry wouldn't
-        fix), False if the failure is transient and a later tick within the
-        grace window should retry."""
+        fired for today (success, skipped for a recent Device listen, or a
+        terminal error that a retry wouldn't fix), False if the failure is
+        transient and a later tick within the grace window should retry."""
+        if self._recent_device_listen(now or datetime.now(timezone.utc)):
+            logger.info("wake: skipping — a Device reported a listen in the last 5 minutes")
+            return True
         player = self.get_player()
         if player is not None:
             # Bank where the listener is FIRST, off an untouched speaker.

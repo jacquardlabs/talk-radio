@@ -463,7 +463,7 @@ From the three commits:
   - Sleep and the Skip caret are disabled.
   - A phone may ignore the volume slider.
   - Lock-screen *next* is Skip.
-  - The speakers always win, and alarms always ring on the speakers.
+  - The speakers win when started directly; wake alarms skip their firing for the day if a Device reported `progress`, `ended`, or `skip` within the 5 minutes before them.
   - After *Play now* on a row, going back to the speakers resumes the head of the saved list.
 
 ## Covered by unit tests only

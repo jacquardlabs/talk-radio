@@ -362,6 +362,10 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_episodes_media_key"
                 " ON episodes (media_key)"
             )
+            c.execute(
+                "CREATE INDEX IF NOT EXISTS idx_episodes_resume"
+                " ON episodes (id) WHERE resume_seconds IS NOT NULL"
+            )
             # Keyed on the NULLs, not on the column guard: DDL commits on its
             # own, so a backfill tied to "column just added" is lost for good
             # if anything between the two fails. insert_episodes() fills new
@@ -626,6 +630,26 @@ class Database:
             return c.execute(
                 "SELECT * FROM episodes WHERE feed_id=? ORDER BY published_at DESC, id DESC",
                 (feed_id,),
+            ).fetchall()
+
+    def books_for_series(self, feed_id: int) -> list[sqlite3.Row]:
+        """Every Book of a Series, first to last."""
+        with self._conn() as c:
+            return c.execute(
+                "SELECT * FROM episodes WHERE feed_id=? ORDER BY published_at ASC, id ASC",
+                (feed_id,),
+            ).fetchall()
+
+    def episodes_with_place(self) -> list[sqlite3.Row]:
+        """Every Episode with a banked Place, whatever its status, newest
+        Place first. Backed by the partial index idx_episodes_resume."""
+        with self._conn() as c:
+            return c.execute(
+                "SELECT e.*, f.title AS feed_title, f.kind AS feed_kind,"
+                " f.is_news AS feed_is_news FROM episodes e"
+                " JOIN feeds f ON f.id=e.feed_id"
+                " WHERE e.resume_seconds IS NOT NULL"
+                " ORDER BY e.resume_at DESC, e.id DESC"
             ).fetchall()
 
     def rotation_episodes_for_feed(self, feed_id: int) -> list[sqlite3.Row]:
@@ -1070,7 +1094,8 @@ class Database:
         offset = max(0, page - 1) * page_size
         with self._conn() as c:
             return c.execute(
-                "SELECT e.*, f.title AS feed_title, f.kind AS feed_kind FROM episodes e"
+                "SELECT e.*, f.title AS feed_title, f.kind AS feed_kind,"
+                " f.is_news AS feed_is_news FROM episodes e"
                 " JOIN feeds f ON f.id=e.feed_id"
                 " WHERE e.title LIKE ? OR f.title LIKE ?"
                 " ORDER BY e.published_at DESC, e.id DESC LIMIT ? OFFSET ?",
@@ -1164,7 +1189,8 @@ class Database:
         where, params = self._review_filter(feed_id, q)
         with self._conn() as c:
             return c.execute(
-                "SELECT e.*, f.title AS feed_title, f.kind AS feed_kind FROM episodes e"
+                "SELECT e.*, f.title AS feed_title, f.kind AS feed_kind,"
+                " f.is_news AS feed_is_news FROM episodes e"
                 f" JOIN feeds f ON f.id=e.feed_id WHERE {where} AND {REVIEW_VIEWS[view]}"
                 " ORDER BY e.published_at DESC, e.id DESC LIMIT ? OFFSET ?",
                 [*params, page_size, max(0, page - 1) * page_size],

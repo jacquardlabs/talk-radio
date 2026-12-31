@@ -19,6 +19,7 @@ mimetypes.add_type("application/manifest+json", ".webmanifest")
 mimetypes.add_type("audio/mp4", ".m4b")
 
 import audio
+import device
 import feeds as feeds_mod
 import gpodder
 import sonos_ctl
@@ -59,8 +60,8 @@ USAGE_BODY_VERBS = {
     "/feeds/bulk": "action",
     "/feeds/<int:feed_id>/backfill": "include",
     "/device/report": "event",
+    "/device/up_next": "action",
 }
-DEVICE_EVENTS = frozenset({"progress", "ended", "skip"})
 
 
 def _device_clock(rule: str, body) -> bool:
@@ -94,23 +95,7 @@ def usage_key(method: str, rule: str, view_args: dict) -> str:
     return f"{method} {rule}"
 
 
-def _episode_json(e, feed_title: str, kind: str) -> dict:
-    return {"id": e["id"], "title": e["title"], "published_at": e["published_at"],
-            "status": e["status"], "show": feed_title, "feed_id": e["feed_id"],
-            # the station's kind: 'series' makes this episode a Book
-            "kind": kind,
-            "chapters": json.loads(e["chapters_json"]) if e["chapters_json"] else None,
-            "image": e["image_url"],
-            "pinned": bool(e["pinned"]),
-            # Non-null means the title carries a part marker, so the client
-            # knows to offer "Queue story" without having to reimplement the
-            # parsing in JavaScript. story_key, matching what the action
-            # actually groups on.
-            "story": feeds_mod.story_key(e["title"]),
-            "failures": e["failure_count"],
-            "duration": e["duration_seconds"],
-            "description": e["description"],
-            "place": e["resume_seconds"]}
+from device import episode_json as _episode_json
 
 
 def _review_show_json(row) -> dict:
@@ -197,6 +182,16 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         if not (request.method == "POST" or (request.method == "GET"
                                              and rule.rule in USAGE_GETS)):
             return response   # polling, assets, audio: nobody did anything
+        batch_skips = g.get("device_batch_skips")
+        if batch_skips is not None:
+            referrer = urlparse(request.referrer or "")
+            page = referrer.path if referrer.netloc.lower() == request.host.lower() else None
+            for _ in range(batch_skips):
+                try:
+                    db.record_usage("POST /device/report/skip", page, True)
+                except Exception:
+                    logger.exception("could not record batch skip usage")
+            return response
         if _device_clock(rule.rule, request.get_json(silent=True)):
             return response
         # Read the body only now: a streamed or file response can't be.
@@ -259,6 +254,12 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
     @app.get("/api/status")
     def api_status():
         return jsonify(dj.status())
+
+    @app.get("/api/feeds")
+    def api_feeds():
+        """Database-only Station list, matching the `stations` entry of
+        /api/status without contacting a speaker."""
+        return jsonify({"stations": dj.stations_list()})
 
     @app.get("/api/speakers")
     def api_speakers():
@@ -335,45 +336,6 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         except (KeyError, TypeError, ValueError):
             return result("volume (int) required")
         return call_player(lambda: dj.set_volume(value))
-
-    # ── play on this device ────────────────────────────────────────────
-    # A browser playing Up Next itself, off air, over /stream. It reports
-    # what it heard here, and asks for rotation when the list runs dry; the
-    # rest — going off air, coming back on — is the ordinary transport.
-    @app.post("/device/report")
-    def device_report():
-        """{"episode_id", "position", "event"}: event is "progress" (every
-        so often, and on pause), "ended", or "skip"."""
-        body = request.get_json(silent=True) or {}
-        event = body.get("event")
-        if event not in DEVICE_EVENTS:
-            return result(f"event must be one of {sorted(DEVICE_EVENTS)}")
-        try:
-            episode_id = int(body["episode_id"])
-            position = int(body["position"])
-        except (KeyError, TypeError, ValueError):
-            return result("episode_id and position (ints) required")
-        if db.get_episode(episode_id) is None:
-            return result("no such episode"), 404
-        dj.report_from_device(episode_id, position, event)
-        return result()
-
-    @app.post("/device/next")
-    def device_next():
-        return result(dj.queue_rotation_pick())
-
-    @app.post("/device/unskip")
-    def device_unskip():
-        """{"episode_id", "position"}: Undo after a Skip here."""
-        body = request.get_json(silent=True) or {}
-        try:
-            episode_id = int(body["episode_id"])
-            position = int(body["position"])
-        except (KeyError, TypeError, ValueError):
-            return result("episode_id and position (ints) required")
-        if db.get_episode(episode_id) is None:
-            return result("no such episode"), 404
-        return result(dj.unskip_on_device(episode_id, position))
 
     @app.get("/api/podcasts/search")
     def api_podcast_search():
@@ -544,7 +506,7 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         total = db.count_episodes_for_feed(feed_id, q, shelf)
         episodes = db.episodes_for_feed_page(feed_id, page, EPISODES_PAGE_SIZE, q, shelf)
         return jsonify({
-            "episodes": [_episode_json(e, feed["title"], feed["kind"])
+            "episodes": [_episode_json(e, feed["title"], feed["kind"], bool(feed["is_news"]))
                          for e in episodes],
             "page": page, "page_size": EPISODES_PAGE_SIZE, "total": total,
         })
@@ -559,7 +521,8 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         total = db.count_search_episodes(q)
         episodes = db.search_episodes(q, page, EPISODES_PAGE_SIZE)
         return jsonify({
-            "episodes": [_episode_json(e, e["feed_title"], e["feed_kind"]) for e in episodes],
+            "episodes": [_episode_json(e, e["feed_title"], e["feed_kind"], bool(e["feed_is_news"]))
+                         for e in episodes],
             "page": page, "page_size": EPISODES_PAGE_SIZE, "total": total,
         })
 
@@ -617,7 +580,7 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         page = _page_arg()
         counts = db.review_counts(feed_id, q)
         return jsonify({
-            "episodes": [_episode_json(e, e["feed_title"], e["feed_kind"])
+            "episodes": [_episode_json(e, e["feed_title"], e["feed_kind"], bool(e["feed_is_news"]))
                          for e in db.review_page(view, page, EPISODES_PAGE_SIZE, feed_id, q)],
             "page": page, "page_size": EPISODES_PAGE_SIZE,
             "total": counts[view], "counts": counts,
@@ -709,7 +672,8 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         feed = db.get_feed(episode["feed_id"])
         parts = dj.story_parts(episode)
         return jsonify({"parts": [_episode_json(e, feed["title"] if feed else "",
-                                                feed["kind"] if feed else "station")
+                                                feed["kind"] if feed else "station",
+                                                bool(feed["is_news"]) if feed else False)
                                   for e in parts]})
 
     @app.post("/queue/reorder")
@@ -806,6 +770,8 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
 
         return Response(stream_with_context(pump()), status=upstream.status_code,
                         headers=headers)
+
+    app.register_blueprint(device.create_blueprint(db, dj, cfg))
 
     # gpodder phone sync — only when both credentials are configured, so a
     # stock install has no /api/2/* routes at all.
