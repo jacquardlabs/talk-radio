@@ -279,9 +279,11 @@ function menuHTML(e, verbs) {
     `<span class="flap-title">${esc(e.title)}</span>` + verbs + `</div></div>`;
 }
 
-// The two ways an unplayed row leaves rotation for good.
+// The ways a row can be cleared or set aside.
 function setAsideVerbs(e) {
-  return (e.status === "new"
+  return (e.place != null
+      ? `<button type="button" data-episode="${e.id}/start_over">Start over <i>clears your place</i></button>` : "") +
+    (e.status === "new"
       ? `<button type="button" data-episode="${e.id}/unrelease">Archive <i>won't play unless you add it back</i></button>` : "") +
     (e.status === "new" || e.status === "skipped"
       ? `<button type="button" class="danger" data-episode="${e.id}/done">Mark heard <i>counts as a listen</i></button>` : "");

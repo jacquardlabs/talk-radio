@@ -179,8 +179,13 @@ REVIEW_WRITES = {
                     f" decided_at=CASE review WHEN 'pruned' THEN NULL ELSE {_SQL_NOW} END",
     # mark_played and clear_failures' fields, in the one statement a batch needs.
     # Only one leaving rotation is dated: a pruned one was never on the phone.
-    "never": "status='played', played_at=published_at, resume_seconds=NULL,"
-             " resume_at=NULL, play_uri=NULL, local_path=NULL, observed_seconds=NULL,"
+    # A Book's Place survives Mark heard.
+    "never": "status='played', played_at=published_at,"
+             " resume_seconds=CASE WHEN feed_id IN (SELECT id FROM feeds WHERE kind='series')"
+             " THEN resume_seconds ELSE NULL END,"
+             " resume_at=CASE WHEN feed_id IN (SELECT id FROM feeds WHERE kind='series')"
+             " THEN resume_at ELSE NULL END,"
+             " play_uri=NULL, local_path=NULL, observed_seconds=NULL,"
              " failure_count=0, pinned=0,"
              " review=CASE status WHEN 'archived' THEN 'pruned' ELSE 'never' END,"
              f" decided_at=CASE status WHEN 'archived' THEN NULL ELSE {_SQL_NOW} END",
@@ -781,14 +786,15 @@ class Database:
             )
 
     def mark_played(self, episode_id: int, played_at: str,
-                    never: bool = False) -> str | None:
+                    never: bool = False, keep_place: bool = False) -> str | None:
         with self._conn() as c:
             row = c.execute(
                 "SELECT local_path FROM episodes WHERE id=?", (episode_id,)
             ).fetchone()
+            place = "" if keep_place else ", resume_seconds=NULL, resume_at=NULL"
             c.execute(
-                "UPDATE episodes SET status='played', played_at=?, resume_seconds=NULL,"
-                " resume_at=NULL, play_uri=NULL, local_path=NULL,"
+                f"UPDATE episodes SET status='played', played_at=?{place},"
+                " play_uri=NULL, local_path=NULL,"
                 " observed_seconds=NULL, review=?, decided_at=NULL WHERE id=?",
                 (played_at, "never" if never else None, episode_id),
             )
@@ -825,12 +831,14 @@ class Database:
         Back to 'new' so a later rotation retries it — a CDN outage is not a
         reason to lose an episode out of the backlog for good. Returns True
         once the count reaches max_failures and the episode is given up on as
-        'skipped', so a permanently dead link stops cycling."""
+        'skipped', so a permanently dead link stops cycling. A Book takes no
+        strike and keeps its Place."""
         with self._conn() as c:
             row = c.execute(
-                "SELECT failure_count FROM episodes WHERE id=?", (episode_id,)
+                "SELECT e.failure_count, f.kind FROM episodes e"
+                " JOIN feeds f ON f.id=e.feed_id WHERE e.id=?", (episode_id,)
             ).fetchone()
-            if row is None:
+            if row is None or row["kind"] == "series":
                 return False
             count = int(row["failure_count"] or 0) + 1
             spent = count >= max_failures

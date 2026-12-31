@@ -109,7 +109,8 @@ def _episode_json(e, feed_title: str, kind: str) -> dict:
             "story": feeds_mod.story_key(e["title"]),
             "failures": e["failure_count"],
             "duration": e["duration_seconds"],
-            "description": e["description"]}
+            "description": e["description"],
+            "place": e["resume_seconds"]}
 
 
 def _review_show_json(row) -> dict:
@@ -590,6 +591,12 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         if db.get_episode(episode_id) is None:
             return result("no such episode"), 404
         return result(dj.drop_for_good(episode_id))
+
+    @app.post("/episodes/<int:episode_id>/start_over")
+    def start_over_episode(episode_id: int):
+        if db.get_episode(episode_id) is None:
+            return result("no such episode"), 404
+        return call_player(lambda: dj.start_over(episode_id))
 
     @app.post("/episodes/release")
     def release_episodes_bulk():

@@ -1506,3 +1506,24 @@ def test_review_does_not_offer_a_series(no_sonos_client) -> None:
 def test_a_book_on_air_is_not_offered_back_to_up_next(no_sonos_client) -> None:
     body = no_sonos_client[0].get("/").data
     assert b"""document.querySelector('[data-player="defer"]').hidden = np.kind === "series";""" in body
+
+
+def test_start_over_route_and_button(client) -> None:
+    c, db, player = client
+    series, _show = _series_and_show(db)
+    book = db.episodes_for_feed(series)[0]["id"]
+    db.set_resume(book, 3600)
+
+    [ep_json] = [e for e in c.get(f"/api/feeds/{series}/episodes").get_json()["episodes"]
+                 if e["id"] == book]
+    assert ep_json["place"] == 3600
+
+    assert c.post(f"/episodes/{book}/start_over").get_json() == {"ok": True, "error": None}
+    assert db.get_episode(book)["resume_seconds"] is None
+    assert c.post("/episodes/9999/start_over").status_code == 404
+
+    stations_body = c.get("/stations").data
+    assert b'/start_over">Start over' in _js_function(stations_body, b"setAsideVerbs")
+    board_body = c.get("/").data
+    assert b'/start_over">Start over' in _js_function(board_body, b"rowMenu")
+

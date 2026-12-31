@@ -126,3 +126,34 @@ def test_enqueue_declares_the_type_of_the_file(uri: str, mime: str) -> None:
     player.add_to_queue(uri, "Title", "Show")
 
     assert soco_device.items[0].resources[0].protocol_info == f"http-get:*:{mime}:*"
+
+
+def test_positions_past_twenty_four_hours_roundtrip_over_soco() -> None:
+    """A 26h47m05s Book seeks past 24:00:00 and reads its position back."""
+    seeks: list[str] = []
+
+    class _LongSoco:
+        def seek(self, position: str) -> None:
+            seeks.append(position)
+
+        def get_current_track_info(self) -> dict[str, str]:
+            return {
+                "uri": "https://books.example.lan/shelf/book.m4b",
+                "playlist_position": "1",
+                "position": "25:00:02",
+                "duration": "26:47:05",
+                "title": "Long Book",
+            }
+
+    player = sonos_ctl.SonosPlayer(
+        SimpleNamespace(group=SimpleNamespace(coordinator=_LongSoco())))
+
+    assert seconds_to_hms(90_000) == "25:00:00"
+    assert hms_to_seconds("25:00:02") == 90_002
+    assert hms_to_seconds("26:47:05") == 96_425
+    player.seek_seconds(90_000)
+    assert seeks == ["25:00:00"]
+    cur = player.current()
+    assert cur is not None
+    assert cur.position == 90_002 and cur.duration == 96_425
+

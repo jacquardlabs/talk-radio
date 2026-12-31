@@ -843,3 +843,57 @@ def test_review_leaves_a_series_out(db) -> None:
     assert [r["id"] for r in db.review_shows()] == [show]
     db.set_feed_kind(show, "series")
     assert db.review_shows() == []
+
+
+def test_mark_played_can_keep_a_place(db: Database) -> None:
+    fid = db.add_feed("https://x/rss", "Saga", None, False)
+    db.set_feed_kind(fid, "series")
+    book = _ep(db, fid, 1)
+    db.set_resume(book, 3600, "2026-12-30T10:00:00Z")
+
+    db.mark_played(book, "2026-12-30T12:00:00Z", never=True, keep_place=True)
+
+    row = db.get_episode(book)
+    assert row["status"] == "played" and row["review"] == "never"
+    assert row["resume_seconds"] == 3600
+    assert row["resume_at"] == "2026-12-30T10:00:00Z"
+
+
+def test_mark_failed_clears_an_episode_place_and_spares_a_book(db: Database) -> None:
+    station = db.add_feed("https://x/s", "Show", None, False)
+    ep = _ep(db, station, 1)
+    db.set_resume(ep, 600, "2026-12-30T10:00:00Z")
+
+    assert db.mark_failed(ep, "2026-12-30T11:00:00Z", 3) is False
+    row = db.get_episode(ep)
+    assert row["resume_seconds"] is None and row["failure_count"] == 1
+
+    series = db.add_feed("https://books.example.lan/rss", "Saga", None, False)
+    db.set_feed_kind(series, "series")
+    book = _ep(db, series, 1)
+    db.set_resume(book, 3600, "2026-12-30T10:00:00Z")
+
+    for i in range(4):
+        assert db.mark_failed(book, f"2026-12-30T11:0{i}:00Z", 3) is False
+    brow = db.get_episode(book)
+    assert brow["status"] == "new" and brow["failure_count"] == 0
+    assert brow["resume_seconds"] == 3600 and brow["resume_at"] == "2026-12-30T10:00:00Z"
+
+
+def test_review_mark_heard_keeps_a_books_place_and_clears_an_episodes(db: Database) -> None:
+    station = db.add_feed("https://x/s", "Show", None, False)
+    ep = _ep(db, station, 1)
+    db.set_resume(ep, 600, "2026-12-30T10:00:00Z")
+    series = db.add_feed("https://books.example.lan/rss", "Saga", None, False)
+    db.set_feed_kind(series, "series")
+    book = _ep(db, series, 1)
+    db.set_resume(book, 7200, "2026-12-30T10:00:00Z")
+
+    db.review_episodes([ep, book], "never")
+
+    assert db.get_episode(ep)["status"] == "played"
+    assert db.get_episode(ep)["resume_seconds"] is None
+    brow = db.get_episode(book)
+    assert brow["status"] == "played" and brow["review"] == "never"
+    assert brow["resume_seconds"] == 7200 and brow["resume_at"] == "2026-12-30T10:00:00Z"
+
