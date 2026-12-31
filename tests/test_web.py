@@ -1628,6 +1628,63 @@ def test_status_exposes_book_chapters_and_board_scopes_scrubber(client) -> None:
     assert b'data-play-chapter="${e.id}:${c[0]}"' in books_body
 
 
+def test_board_renders_sonos_media_bridge_markup_and_audio_anchor(no_sonos_client) -> None:
+    body = no_sonos_client[0].get("/").data
+    rooms = body[body.index(b'id="rooms-flap"'):body.index(b'id="np-title"')]
+    assert rooms.index(b'id="btn-device"') < rooms.index(b'id="btn-media-bridge" hidden')
+    assert b'<audio id="device-audio" preload="auto"></audio>' in body
+    assert b'<audio id="bridge-audio" loop preload="auto"></audio>' in body
+    assert b"bridgeBtn.hidden = !media || device.on;" in body
+    assert b"Media keys <i>control speakers from this browser</i>" in body
+    assert b"Release media keys <i>stop controlling from this browser</i>" in body
+
+
+def test_sonos_media_bridge_wires_wav_anchor_and_media_session(no_sonos_client) -> None:
+    body = no_sonos_client[0].get("/").data
+
+    wav_fn = _js_function(body, b"bridgeWavUrl")
+    assert b"const sampleRate = 8000;" in wav_fn
+    assert b"const seconds = 6;" in wav_fn
+    assert b'type: "audio/wav"' in wav_fn
+    assert b"URL.createObjectURL" in wav_fn
+
+    ensure_fn = _js_function(body, b"bridgeEnsureSrc")
+    assert b"bridgeAudio.muted = false;" in ensure_fn
+    assert b"bridgeAudio.volume = 1;" in ensure_fn
+
+    sync_fn = _js_function(body, b"bridgeSync")
+    assert b"if (key !== bridge.metaKey)" in sync_fn
+    assert b"new MediaMetadata(" in sync_fn
+    assert b"media.setPositionState(" in sync_fn
+    assert b'media.playbackState = "none";' in sync_fn
+    assert b"bridge.pending" in sync_fn
+
+    # Optimistic flip in pause/play handlers + full Sonos action routing
+    assert b'post("/player/pause", {});' in body
+    assert b'post("/player/play", {});' in body
+    assert b'post("/player/back_15", {});' in body
+    assert b'post("/player/fwd_30", {});' in body
+    assert b"seekToSeconds(ev.seekTime)" in body
+    assert b"skipOnAir()" in body
+
+    # Transitions: playHere pauses bridgeAudio without clearing media.metadata;
+    # bridgeDisarm clears pending and resets mediaSession when !device.on.
+    play_here = _js_function(body, b"playHere")
+    assert b"bridgeAudio.pause();" in play_here
+    assert b"media.metadata = null" not in play_here
+
+    disarm = _js_function(body, b"bridgeDisarm")
+    assert b"bridge.pending = null;" in disarm
+    assert b"bridgeAudio.pause();" in disarm
+    assert b"if (!device.on && media)" in disarm
+    assert b"media.metadata = null;" in disarm
+    assert b'media.playbackState = "none";' in disarm
+
+    # bridgeAudio stays decoupled from #device-audio's listeners and /device/report
+    assert b"bridgeAudio.addEventListener(" not in body
+
+
+
 
 
 
