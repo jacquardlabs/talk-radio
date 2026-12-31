@@ -99,6 +99,14 @@ button.sheet-more { display: none; }
 .ep-actions .tab.more { width: 44px; padding: 0; border-color: transparent; color: var(--slate); }
 .ep-actions .tab.more:hover, .grp-head .tab.more:hover { color: var(--ink); }
 .grp-head .tab.more { width: 44px; padding: 0; border-color: transparent; color: var(--slate); }
+.ch-list { grid-column: 1 / -1; margin-top: 8px; max-height: 280px; overflow-y: auto;
+  border: 1px solid var(--hair); border-radius: 12px; background: var(--paper); padding: 4px; }
+.ch-list button { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; width: 100%;
+  min-height: 44px; padding: 6px 12px; border: 0; border-radius: 8px; background: none;
+  color: var(--ink); font: 400 14px var(--font); text-align: left; cursor: pointer; }
+.ch-list button:hover { background: var(--hover); }
+.ch-list button.cur { font-weight: 600; background: var(--panel); }
+.ch-list .ch-t { color: var(--slate); font-family: var(--figures); font-size: 13px; flex: none; }
 #search-more { margin-top: 28px; }
 
 /* the phone remote: pausing shouldn't mean going back to On air */
@@ -259,6 +267,7 @@ function episodeState(feedId) {
 // Which row's flap is open lives here for the same reason as openDropId:
 // these rows re-render under the reader.
 let openEpMenuId = null;
+const expandedChapters = new Set();
 
 // One listener-facing name per status, the same everywhere it appears.
 // "archived": episodes the DJ won't pick unless you add them back.
@@ -305,12 +314,36 @@ function epMenu(e) {
 }
 
 // A Book plays only when asked for, and is never in Up next or rotation: its
-// row offers Play now, and the menu only what sets it aside.
+// row offers Play now, a Chapters drawer when chaptered, and the menu only
+// what sets it aside.
 function bookActions(e, onAir) {
   const verbs = setAsideVerbs(e);
-  return (onAir ? ""
+  const chs = Array.isArray(e.chapters) && e.chapters.length ? e.chapters : null;
+  const chOpen = chs ? expandedChapters.has(String(e.id)) : false;
+  return (chs
+      ? `<button type="button" class="tab small${chOpen ? " live" : ""}" data-book-chapters="${e.id}" aria-expanded="${chOpen}" aria-controls="ch-${e.id}">Chapters</button>` : "") +
+    (onAir ? ""
       : `<button type="button" class="tab small" data-episode="${e.id}/play_now" title="Interrupts what's on">Play now</button>`) +
     (verbs ? menuHTML(e, verbs) : "");
+}
+
+function bookChaptersPanel(e) {
+  const chs = Array.isArray(e.chapters) && e.chapters.length ? e.chapters : null;
+  if (!chs) return "";
+  const open = expandedChapters.has(String(e.id));
+  let curIdx = -1;
+  if (e.place != null && e.place > 0) {
+    curIdx = 0;
+    for (let i = 0; i < chs.length; i++) {
+      if (chs[i][0] <= e.place + 0.5) curIdx = i; else break;
+    }
+  }
+  const rows = chs.map((c, i) =>
+    `<button type="button" class="${i === curIdx ? "cur" : ""}" data-play-chapter="${e.id}:${c[0]}">` +
+    `<span><span class="fig">${i + 1}.</span> ${esc(c[1] || `Chapter ${i + 1}`)}</span>` +
+    `<span class="ch-t">${fmt(c[0])}</span></button>`
+  ).join("");
+  return `<div class="ch-list" id="ch-${e.id}"${open ? "" : " hidden"}>${rows}</div>`;
 }
 
 function setEpMenuOpen(id) {
@@ -385,6 +418,7 @@ function episodeRow(e, opts) {
     (e.kind === "series" ? bookActions(e, onAir) : primary + epMenu(e)) +
     `</span>` +
     discPanel(e.id, e.description) +
+    bookChaptersPanel(e) +
     `</div>`;
 }
 
@@ -919,6 +953,22 @@ document.addEventListener("click", (ev) => {
     // a setting can change what the list shows (turned off, news), so the
     // open list is redrawn, not just the head the poll repaints
     return void post(`/feeds/${btn.dataset.feed}`, {}, btn).then((ok) => {
+      if (ok && expandedFeedId != null) renderEpisodePanel(expandedFeedId);
+    });
+  }
+  if (btn.dataset.bookChapters) {
+    const id = String(btn.dataset.bookChapters);
+    const panel = $(`ch-${id}`);
+    const open = !expandedChapters.has(id);
+    if (open) expandedChapters.add(id); else expandedChapters.delete(id);
+    if (panel) panel.hidden = !open;
+    btn.classList.toggle("live", open);
+    return void btn.setAttribute("aria-expanded", String(open));
+  }
+  if (btn.dataset.playChapter) {
+    const [id, start] = btn.dataset.playChapter.split(":");
+    return void post(`/episodes/${id}/play_now`, { resume: Number(start) }, btn).then((ok) => {
+      if (ok) flash("Playing chapter on speakers", true);
       if (ok && expandedFeedId != null) renderEpisodePanel(expandedFeedId);
     });
   }
