@@ -46,6 +46,7 @@ from flask import Blueprint, Response, jsonify, request
 
 from config import Config
 from db import Database, media_key_of
+from device import iso_z as _iso_z
 from dj import DJ
 
 logger = logging.getLogger(__name__)
@@ -63,15 +64,6 @@ def _epoch(iso_z: str) -> int:
     """Our own stored '...Z' timestamps as epoch seconds."""
     return int(datetime.strptime(iso_z, "%Y-%m-%dT%H:%M:%SZ")
                .replace(tzinfo=timezone.utc).timestamp())
-
-
-def _iso_z(gpodder_ts) -> str | None:
-    """A phone action's timestamp in our '...Z' form, or None when it is
-    missing or not gpodder's shape (the report is then treated as now)."""
-    try:
-        return datetime.strptime(str(gpodder_ts), _TS_FORMAT).strftime(_TS_FORMAT) + "Z"
-    except ValueError:
-        return None
 
 
 def _fmt_ts(iso_z: str | None) -> str:

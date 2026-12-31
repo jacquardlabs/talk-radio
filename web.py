@@ -19,6 +19,7 @@ mimetypes.add_type("application/manifest+json", ".webmanifest")
 mimetypes.add_type("audio/mp4", ".m4b")
 
 import audio
+import device
 import feeds as feeds_mod
 import gpodder
 import sonos_ctl
@@ -60,7 +61,6 @@ USAGE_BODY_VERBS = {
     "/feeds/<int:feed_id>/backfill": "include",
     "/device/report": "event",
 }
-DEVICE_EVENTS = frozenset({"progress", "ended", "skip"})
 
 
 def _device_clock(rule: str, body) -> bool:
@@ -197,6 +197,16 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         if not (request.method == "POST" or (request.method == "GET"
                                              and rule.rule in USAGE_GETS)):
             return response   # polling, assets, audio: nobody did anything
+        batch_skips = g.get("device_batch_skips")
+        if batch_skips is not None:
+            referrer = urlparse(request.referrer or "")
+            page = referrer.path if referrer.netloc.lower() == request.host.lower() else None
+            for _ in range(batch_skips):
+                try:
+                    db.record_usage("POST /device/report/skip", page, True)
+                except Exception:
+                    logger.exception("could not record batch skip usage")
+            return response
         if _device_clock(rule.rule, request.get_json(silent=True)):
             return response
         # Read the body only now: a streamed or file response can't be.
@@ -335,45 +345,6 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
         except (KeyError, TypeError, ValueError):
             return result("volume (int) required")
         return call_player(lambda: dj.set_volume(value))
-
-    # ── play on this device ────────────────────────────────────────────
-    # A browser playing Up Next itself, off air, over /stream. It reports
-    # what it heard here, and asks for rotation when the list runs dry; the
-    # rest — going off air, coming back on — is the ordinary transport.
-    @app.post("/device/report")
-    def device_report():
-        """{"episode_id", "position", "event"}: event is "progress" (every
-        so often, and on pause), "ended", or "skip"."""
-        body = request.get_json(silent=True) or {}
-        event = body.get("event")
-        if event not in DEVICE_EVENTS:
-            return result(f"event must be one of {sorted(DEVICE_EVENTS)}")
-        try:
-            episode_id = int(body["episode_id"])
-            position = int(body["position"])
-        except (KeyError, TypeError, ValueError):
-            return result("episode_id and position (ints) required")
-        if db.get_episode(episode_id) is None:
-            return result("no such episode"), 404
-        dj.report_from_device(episode_id, position, event)
-        return result()
-
-    @app.post("/device/next")
-    def device_next():
-        return result(dj.queue_rotation_pick())
-
-    @app.post("/device/unskip")
-    def device_unskip():
-        """{"episode_id", "position"}: Undo after a Skip here."""
-        body = request.get_json(silent=True) or {}
-        try:
-            episode_id = int(body["episode_id"])
-            position = int(body["position"])
-        except (KeyError, TypeError, ValueError):
-            return result("episode_id and position (ints) required")
-        if db.get_episode(episode_id) is None:
-            return result("no such episode"), 404
-        return result(dj.unskip_on_device(episode_id, position))
 
     @app.get("/api/podcasts/search")
     def api_podcast_search():
@@ -806,6 +777,8 @@ def create_app(db: Database, dj: DJ, cfg: Config) -> Flask:
 
         return Response(stream_with_context(pump()), status=upstream.status_code,
                         headers=headers)
+
+    app.register_blueprint(device.create_blueprint(db, dj, cfg))
 
     # gpodder phone sync — only when both credentials are configured, so a
     # stock install has no /api/2/* routes at all.

@@ -1473,6 +1473,15 @@ class DJ:
     # finished. Matches the slack AntennaPod itself applies (its default
     # "smart mark as played" is 30s) with room either side.
     _REMOTE_DONE_SLACK = 60
+    _RECENT_LISTEN_KEY = "last_device_listen_at"
+
+    def _record_device_listen(self, at: str | None) -> None:
+        """Remember the newest listen timestamp reported by a Device (progress,
+        ended, or skip) so wake schedules can stay quiet while the listener is
+        actively listening on a Device."""
+        ts = at or utcnow_iso()
+        if (self.db.kv_get(self._RECENT_LISTEN_KEY) or "") < ts:
+            self.db.kv_set(self._RECENT_LISTEN_KEY, ts)
 
     def apply_remote_action(self, episode_id: int, position: int,
                             total: int | None, at: str | None = None) -> None:
@@ -1487,17 +1496,20 @@ class DJ:
         the position landed. `at` is when the phone says it got there
         ('...Z'); a late upload must not beat a place banked since."""
         finished = total is not None and total - position <= self._REMOTE_DONE_SLACK
-        self._apply_listen(episode_id, position, finished, at=at)
+        self._apply_listen(episode_id, position,
+                           "ended" if finished else "progress", at=at)
 
-    def report_from_device(self, episode_id: int, position: int,
-                           event: Literal["progress", "ended", "skip"]) -> None:
-        """A playback report from a browser playing Up Next itself ("Play on
-        this device"). The browser knows when a track ended, so unlike the
-        phone it says so: a progress report in an episode's last minute is
-        not a finish, and an ended stream with no known length still is.
-        Skip marks it the way Skip on air does — dismissed, not heard."""
-        self._apply_listen(episode_id, position, event != "progress",
-                           never=event == "skip")
+    def report_from_device(
+        self, episode_id: int, position: int,
+        event: Literal["progress", "ended", "skip", "heard", "start_over"],
+        at: str | None = None, duration: int | None = None,
+    ) -> None:
+        """A playback report from a Device (browser or phone app). Unlike
+        gpodder, a Device names the event explicitly, may carry a duration to
+        fill an unknown length, and records a recent-listen timestamp for
+        progress, ended, and skip."""
+        self._apply_listen(episode_id, position, event, at=at,
+                           duration=duration, from_device=True)
 
     @staticmethod
     def _is_stale(episode, at: str | None) -> bool:
@@ -1533,27 +1545,32 @@ class DJ:
             self._set_paused(False)
             self._sleep_clear()
 
-    def _apply_listen(self, episode_id: int, position: int, finished: bool,
-                      never: bool = False, at: str | None = None) -> None:
+    def _apply_listen(
+        self, episode_id: int, position: int,
+        event: Literal["progress", "ended", "skip", "heard", "start_over"],
+        at: str | None = None, duration: int | None = None,
+        from_device: bool = False,
+    ) -> None:
         """Bank a listen that happened somewhere other than the speaker:
-        a resume position, or the episode heard and out of Up Next.
+        a resume position, start over, or the episode heard/skipped and out
+        of Up Next.
 
-        Off air, a resume also puts the episode at the head of the saved Up
-        Next, pinned: whatever you were last listening to, on the phone or in
-        a browser, is what the next device — browser or speakers — picks up.
-        On air the speakers' own list stands; only the place is kept.
+        Off air, a progress listen to an ordinary unheard Episode also puts
+        it at the head of the saved Up Next, pinned. A Book, or a Heard or
+        Archived Episode, banks its Place without changing status or leading
+        Up Next; `ended` on an Archived Episode marks it Heard.
 
         A report older than what the episode has banked since (`at` older than
         resume_at, or not newer than played_at) is stale and dropped before
-        every branch, including the paused-speaker settle. A progress report
-        leads Up Next only if it is newer than the head's place and not a Book."""
+        every branch, including the paused-speaker settle."""
         with self._lock:
             episode = self.db.get_episode(episode_id)
-            if episode is None or episode["status"] in ("played", "archived"):
+            if episode is None:
                 return
-            if self._is_stale(episode, at):
-                logger.info("ignoring a stale remote report for %s", episode_id)
-                return
+            if duration is not None and duration > 0:
+                self.db.set_duration_if_unknown(episode_id, int(duration))
+            if from_device and event in ("progress", "ended", "skip"):
+                self._record_device_listen(at)
             on_air = self.db.kv_get("dj_state") == "playing"
             if on_air:
                 player = self.get_player()
@@ -1577,7 +1594,10 @@ class DJ:
                         logger.info("ignoring remote report for the episode playing (%s)",
                                     episode_id)
                         return
-                    if not finished:
+                    if self._is_stale(episode, at):
+                        logger.info("ignoring a stale remote report for %s", episode_id)
+                        return
+                    if event == "progress":
                         try:
                             player.seek_seconds(max(0, position))
                         except Exception:
@@ -1588,19 +1608,40 @@ class DJ:
                         logger.info("moved the paused speaker to a remote place (%s at %ss)",
                                     episode["id"], position)
                         return
-                    self._retire_paused_current(player, episode, matches, cur_idx,
-                                                never=never, at=at)
+                    if event == "start_over":
+                        try:
+                            player.seek_seconds(0)
+                        except Exception:
+                            logger.exception("could not reset the paused speaker")
+                            self._invalidate_player()
+                            return
+                        self.db.set_resume(episode["id"], None)
+                        self._resume_tracking_episode_id = str(episode["id"])
+                        return
+                    self._retire_paused_current(
+                        player, episode, matches, cur_idx,
+                        never=event in ("skip", "heard"), at=at)
                     return
                 if player is None and self.db.kv_get("resume_episode_id") == str(episode_id):
                     logger.info("ignoring remote report for the episode on air (%s)",
                                 episode_id)
                     return
-            if not finished:
+            if self._is_stale(episode, at):
+                logger.info("ignoring a stale remote report for %s", episode_id)
+                return
+            if event == "start_over":
+                self.db.set_resume(episode_id, None)
+                if not on_air and self.db.kv_get("resume_episode_id") == str(episode_id):
+                    self.db.kv_del("resume_episode_id")
+                return
+            if event == "progress":
                 self.db.set_resume(episode_id, max(0, position), at)
                 if (not on_air and position > 0 and self._newer_than_head(at)
-                        and not self._is_book(episode)):  # a Book only keeps its Place
+                        and not self._is_book(episode)
+                        and episode["status"] not in ("played", "archived")):
                     self._lead_up_next(episode)
                 return
+            never = event in ("skip", "heard")
             # Only on air is a queued episode really on the speaker. Off air
             # the speaker still holds the last session's tracks, but start()
             # throws them away, and dropping one there would top up a stopped
@@ -1610,7 +1651,7 @@ class DJ:
                         and self.drop_from_queue(
                             episode_id, "done" if never else "heard", at=at) is None):
                     return
-            self._finish(episode, never, at=at)
+            self._finish(episode, never=never, at=at)
             # Out of the saved order explicitly, as every removal is: status
             # alone would put it back the moment Undo or Keep made it 'new'.
             self.db.remove_from_up_next(episode_id)

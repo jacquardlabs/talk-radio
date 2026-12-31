@@ -1,0 +1,518 @@
+"""Tests for the device sync API (/device/*)."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+import audio
+import device
+from config import Config
+from db import Database
+from dj import DJ
+from fake_player import FakeSonosPlayer
+from web import create_app
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setattr(audio, "resolve_audio_url", lambda url, ua: url)
+    cfg = Config.from_env({"DATA_DIR": str(tmp_path)})
+    db = Database(cfg.db_path)
+    db.init()
+    player = FakeSonosPlayer()
+    dj = DJ(db, cfg, lambda: player)
+    app = create_app(db, dj, cfg)
+    app.config["TESTING"] = True
+    return app.test_client(), db, dj, player
+
+
+def make_feed(db: Database, name: str, count: int = 2,
+              duration: int | None = 1800, is_news: bool = False,
+              kind: str = "station") -> int:
+    fid = db.add_feed(f"https://{name}/rss", name, None, is_news)
+    if kind != "station":
+        db.set_feed_kind(fid, kind)
+    for i in range(1, count + 1):
+        db.insert_episode(
+            fid, f"{name}-{i}", f"{name} {i}",
+            f"https://cdn/{name}/{i}.mp3",
+            f"2026-09-0{min(i, 9)}T00:00:00Z",
+            duration_seconds=duration,
+        )
+    return fid
+
+
+def current_episode(db: Database, player: FakeSonosPlayer):
+    uri = player.queue[player.index]["uri"]
+    return next(e for e in db.episodes_with_status("queued") if e["play_uri"] == uri)
+
+
+def next_queued_episode(db: Database, player: FakeSonosPlayer):
+    uri = player.queue[player.index + 1]["uri"]
+    return next(e for e in db.episodes_with_status("queued") if e["play_uri"] == uri)
+
+
+def _off_air_with_two_new(db: Database, dj: DJ):
+    make_feed(db, "showa", 15)
+    dj.start()
+    dj.stop_off_air()
+    db.set_resume(db.up_next_order()[0], 100, "2026-09-08T10:00:00Z")
+    return db.episodes_with_status("new")[:2]
+
+
+def _paused_on_air(db: Database, dj: DJ, player: FakeSonosPlayer):
+    make_feed(db, "showa", 4, duration=3600)
+    dj.start()
+    player.listen(600)
+    dj.tick()
+    assert dj.pause() is None
+    return current_episode(db, player)
+
+
+def _rep(ep_id: int, position: int, event: str = "progress",
+         at: str | None = None, duration: int | None = None) -> dict:
+    body: dict = {"episode_id": ep_id, "position": position, "event": event}
+    if at is not None:
+        body["at"] = at
+    if duration is not None:
+        body["duration"] = duration
+    return body
+
+
+# ── single report backwards compatibility & ported listen-ordering ────
+def test_single_report_without_at_behaves_as_today(env) -> None:
+    c, db, dj, _ = env
+    make_feed(db, "showa", 1)
+    ep = db.episodes_with_status("new")[0]
+    resp = c.post("/device/report", json=_rep(ep["id"], 300, "progress"))
+    assert resp.status_code == 200
+    assert resp.get_json() == {"ok": True, "error": None}
+    row = db.get_episode(ep["id"])
+    assert row["resume_seconds"] == 300 and row["resume_at"] is not None
+
+
+def test_report_progress_sets_resume_and_leads_up_next(env) -> None:
+    c, db, dj, _ = env
+    make_feed(db, "showa", 1)
+    ep = db.episodes_with_status("new")[0]
+    resp = c.post("/device/report",
+                  json=_rep(ep["id"], 300, "progress", "2026-09-08T11:00:00Z"))
+    assert resp.status_code == 200
+    row = db.get_episode(ep["id"])
+    assert row["resume_seconds"] == 300
+    assert row["resume_at"] == "2026-09-08T11:00:00Z"
+    assert db.up_next_order()[0] == ep["id"]
+    assert row["status"] == "queued" and row["pinned"] == 1
+
+
+def test_latest_listen_in_batch_leads_up_next_whatever_the_upload_order(env) -> None:
+    c, db, dj, _ = env
+    make_feed(db, "showa", 2)
+    older, newer = db.episodes_with_status("new")
+    resp = c.post("/device/report", json={"reports": [
+        _rep(newer["id"], 200, "progress", "2026-09-08T12:00:00Z"),
+        _rep(older["id"], 100, "progress", "2026-09-08T11:00:00Z"),
+    ]})
+    assert resp.status_code == 200
+    assert resp.get_json() == {"ok": True, "error": None, "failed": []}
+    assert db.up_next_order()[:2] == [newer["id"], older["id"]]
+
+
+def test_device_listen_on_air_keeps_only_the_place(env) -> None:
+    c, db, dj, _ = env
+    make_feed(db, "showa", 15)
+    make_feed(db, "showb", 15)
+    dj.start()
+    before = db.up_next_order()
+    ep = db.episodes_with_status("new")[0]
+    c.post("/device/report", json=_rep(ep["id"], 300, "progress", "2026-09-08T11:00:00Z"))
+    assert db.get_episode(ep["id"])["resume_seconds"] == 300
+    assert ep["id"] not in db.up_next_order()[:1]
+    assert db.up_next_order() == before
+
+
+def test_device_then_browser_picks_up_where_device_left_off(env) -> None:
+    c, db, dj, _ = env
+    make_feed(db, "showa", 15)
+    dj.start()
+    dj.stop_off_air()
+    head_id = db.up_next_order()[0]
+    db.set_resume(head_id, 100, "2026-09-08T10:00:00Z")
+    elsewhere = db.episodes_with_status("new")[0]
+    c.post("/device/report",
+           json=_rep(elsewhere["id"], 754, "progress", "2026-09-08T11:00:00Z"))
+    head = dj.status()["up_next"][0]
+    assert head["episode_id"] == elsewhere["id"] and head["resume"] == 754
+
+
+def test_late_report_does_not_overwrite_a_newer_place(env) -> None:
+    c, db, dj, _ = env
+    p, _ = _off_air_with_two_new(db, dj)
+    db.set_resume(p["id"], 3000, "2026-09-08T12:00:00Z")
+    c.post("/device/report",
+           json=_rep(p["id"], 2400, "progress", "2026-09-08T11:00:00Z"))
+    assert db.get_episode(p["id"])["resume_seconds"] == 3000
+
+
+def test_late_listen_does_not_take_the_head_from_a_newer_one(env) -> None:
+    c, db, dj, _ = env
+    p, q = _off_air_with_two_new(db, dj)
+    c.post("/device/report",
+           json=_rep(p["id"], 3000, "progress", "2026-09-08T12:00:00Z"))
+    c.post("/device/report",
+           json=_rep(q["id"], 600, "progress", "2026-09-08T11:00:00Z"))
+    assert db.up_next_order()[0] == p["id"]
+    assert db.get_episode(q["id"])["resume_seconds"] == 600
+
+
+def test_newer_listen_takes_the_place_and_the_head(env) -> None:
+    c, db, dj, _ = env
+    p, q = _off_air_with_two_new(db, dj)
+    c.post("/device/report",
+           json=_rep(p["id"], 3000, "progress", "2026-09-08T11:00:00Z"))
+    c.post("/device/report", json={"reports": [
+        _rep(p["id"], 3300, "progress", "2026-09-08T12:00:00Z"),
+        _rep(q["id"], 600, "progress", "2026-09-08T12:00:01Z"),
+    ]})
+    assert db.get_episode(p["id"])["resume_seconds"] == 3300
+    assert db.up_next_order()[:2] == [q["id"], p["id"]]
+
+
+def test_ended_on_queued_episode_drops_it_from_sonos_and_up_next(env) -> None:
+    c, db, dj, player = env
+    make_feed(db, "showa", 3)
+    dj.start()
+    target = next_queued_episode(db, player)
+    play_uri = target["play_uri"]
+    c.post("/device/report",
+           json=_rep(target["id"], 1790, "ended", "2026-09-08T11:00:00Z"))
+    after = db.get_episode(target["id"])
+    assert after["status"] == "played" and after["review"] is None
+    assert all(t["uri"] != play_uri for t in player.queue)
+    assert target["id"] not in db.up_next_order()
+
+
+@pytest.mark.parametrize("on_air", [False, True], ids=["off-air", "on-air"])
+def test_batch_of_finished_episodes_leaves_up_next_as_heard(env, on_air) -> None:
+    c, db, dj, player = env
+    make_feed(db, "showa", 8)
+    make_feed(db, "showb", 8)
+    dj.start()
+    if not on_air:
+        dj.stop_off_air()
+    order = db.up_next_order()
+    heard = order[1:4]
+    resp = c.post("/device/report", json={"reports": [
+        _rep(i, 1790, "ended", f"2026-09-08T1{n}:00:00Z")
+        for n, i in enumerate(heard)
+    ]})
+    assert resp.get_json() == {"ok": True, "error": None, "failed": []}
+    for i in heard:
+        row = db.get_episode(i)
+        assert (row["status"], row["review"]) == ("played", None)
+        assert i not in db.up_next_order()
+    listed = [e["episode_id"] for e in dj.status()["up_next"]]
+    assert not set(heard) & set(listed)
+
+
+def test_ended_ignores_the_episode_playing_on_speakers(env) -> None:
+    c, db, dj, player = env
+    make_feed(db, "showa", 2)
+    dj.start()
+    player.listen(600)
+    dj.tick()
+    on_air = current_episode(db, player)
+    c.post("/device/report",
+           json=_rep(on_air["id"], 1790, "ended", "2026-09-08T11:00:00Z"))
+    assert db.get_episode(on_air["id"])["status"] == "queued"
+    assert player.seeks == []
+
+
+def test_device_jump_moves_the_paused_speakers(env) -> None:
+    c, db, dj, player = env
+    on_air = _paused_on_air(db, dj, player)
+    db.set_resume(on_air["id"], 600, "2026-09-08T10:00:00Z")
+    c.post("/device/report",
+           json=_rep(on_air["id"], 2400, "progress", "2026-09-08T11:00:00Z"))
+    assert player.seeks[-1:] == [2400]
+    assert dj.status()["now_playing"]["position"] == 2400
+    assert db.get_episode(on_air["id"])["status"] == "queued"
+
+
+def test_older_device_place_does_not_move_the_paused_speakers(env) -> None:
+    c, db, dj, player = env
+    on_air = _paused_on_air(db, dj, player)
+    db.set_resume(on_air["id"], 600, "2026-09-08T11:00:00Z")
+    c.post("/device/report",
+           json=_rep(on_air["id"], 2400, "progress", "2026-09-08T10:00:00Z"))
+    assert player.seeks == []
+
+
+# ── timestamp normalization, clamping, and sorting ────────────────────
+def test_future_timestamp_clamped_and_future_batch_keeps_order(env) -> None:
+    c, db, dj, _ = env
+    make_feed(db, "showa", 1)
+    ep = db.episodes_with_status("new")[0]
+    future = datetime.now(timezone.utc) + timedelta(days=365)
+    before = datetime.now(timezone.utc).replace(microsecond=0)
+
+    c.post("/device/report", json=_rep(
+        ep["id"], 500, "progress", future.strftime("%Y-%m-%dT%H:%M:%SZ")))
+    after = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=1)
+    stored = datetime.strptime(db.get_episode(ep["id"])["resume_at"],
+                               "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    assert before <= stored <= after
+
+    # Two future-dated progress reports in one batch, second 1s later: second wins.
+    t1 = (future + timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t2 = (future + timedelta(seconds=11)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    c.post("/device/report", json={"reports": [
+        _rep(ep["id"], 900, "progress", t2),
+        _rep(ep["id"], 700, "progress", t1),
+    ]})
+    assert db.get_episode(ep["id"])["resume_seconds"] == 900
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("2026-09-08T11:00:05.789Z", "2026-09-08T11:00:05Z"),
+    ("2026-09-08T11:00:05+00:00", "2026-09-08T11:00:05Z"),
+    ("2026-09-08T06:00:05.123-05:00", "2026-09-08T11:00:05Z"),
+])
+def test_timestamps_with_fractional_seconds_or_offsets_normalize_to_z(
+        env, raw, expected) -> None:
+    c, db, _, _ = env
+    make_feed(db, "showa", 1)
+    ep = db.episodes_with_status("new")[0]
+    resp = c.post("/device/report", json=_rep(ep["id"], 120, "progress", raw))
+    assert resp.status_code == 200
+    assert db.get_episode(ep["id"])["resume_at"] == expected
+
+
+# ── staleness, replay idempotency, and new events ─────────────────────
+def test_stale_skip_is_dropped_off_air_and_on_paused_speakers_and_after_finish(
+        env) -> None:
+    c, db, dj, player = env
+    make_feed(db, "showa", 3)
+    eps = db.episodes_with_status("new")
+    # Off air: Place stamped 11:00, skip stamped 10:00 -> dropped.
+    db.set_resume(eps[0]["id"], 600, "2026-09-08T11:00:00Z")
+    c.post("/device/report",
+           json=_rep(eps[0]["id"], 600, "skip", "2026-09-08T10:00:00Z"))
+    row0 = db.get_episode(eps[0]["id"])
+    assert row0["status"] == "new" and row0["resume_seconds"] == 600
+
+    # Finished at 11:30 on speakers, skip stamped 10:00 -> Heard as listen, played_at intact.
+    db.mark_played(eps[1]["id"], "2026-09-08T11:30:00Z", never=False)
+    c.post("/device/report",
+           json=_rep(eps[1]["id"], 400, "skip", "2026-09-08T10:00:00Z"))
+    row1 = db.get_episode(eps[1]["id"])
+    assert (row1["status"], row1["review"], row1["played_at"]) == (
+        "played", None, "2026-09-08T11:30:00Z")
+
+    # Paused on speakers since 11:00, skip stamped 10:00 -> dropped.
+    dj.start()
+    player.listen(500)
+    dj.tick()
+    dj.pause()
+    on_air = current_episode(db, player)
+    db.set_resume(on_air["id"], 500, "2026-09-08T11:00:00Z")
+    c.post("/device/report",
+           json=_rep(on_air["id"], 500, "skip", "2026-09-08T10:00:00Z"))
+    assert db.get_episode(on_air["id"])["status"] == "queued"
+    assert on_air["play_uri"] in player.queue_uris()
+
+
+def test_heard_and_start_over_on_paused_speakers(env) -> None:
+    c, db, dj, player = env
+    on_air = _paused_on_air(db, dj, player)
+    db.set_resume(on_air["id"], 600, "2026-09-08T10:00:00Z")
+
+    # start_over seeks paused speaker to 0 and keeps the slot.
+    resp = c.post("/device/report",
+                  json=_rep(on_air["id"], 0, "start_over", "2026-09-08T11:00:00Z"))
+    assert resp.status_code == 200
+    assert player.seeks[-1:] == [0] and player.position == 0
+    assert db.get_episode(on_air["id"])["status"] == "queued"
+    assert db.get_episode(on_air["id"])["resume_seconds"] is None
+    assert on_air["play_uri"] in player.queue_uris()
+
+    # heard retires it without starting playback.
+    resp = c.post("/device/report",
+                  json=_rep(on_air["id"], 0, "heard", "2026-09-08T12:00:00Z"))
+    assert resp.status_code == 200
+    row = db.get_episode(on_air["id"])
+    assert row["status"] == "played" and row["review"] == "never"
+    assert on_air["play_uri"] not in player.queue_uris()
+    assert player.state != "PLAYING"
+
+
+def test_heard_ignores_episode_playing_on_speakers(env) -> None:
+    c, db, dj, player = env
+    make_feed(db, "showa", 2)
+    dj.start()
+    player.listen(300)
+    dj.tick()
+    on_air = current_episode(db, player)
+    c.post("/device/report",
+           json=_rep(on_air["id"], 300, "heard", "2026-09-08T12:00:00Z"))
+    assert db.get_episode(on_air["id"])["status"] == "queued"
+
+
+def test_replaying_a_batch_twice_is_idempotent(env) -> None:
+    c, db, dj, _ = env
+    make_feed(db, "showa", 3)
+    a, b, d = (e["id"] for e in db.episodes_with_status("new"))
+    batch = {"reports": [
+        _rep(a, 500, "progress", "2026-09-08T10:00:00Z"),
+        _rep(a, 1800, "ended", "2026-09-08T10:30:00Z"),
+        _rep(b, 400, "progress", "2026-09-08T11:00:00Z"),
+        _rep(d, 200, "skip", "2026-09-08T11:05:00Z"),
+    ]}
+    assert c.post("/device/report", json=batch).get_json()["failed"] == []
+    snap = (
+        [(i, db.get_episode(i)["status"], db.get_episode(i)["resume_seconds"],
+          db.get_episode(i)["resume_at"], db.get_episode(i)["played_at"])
+         for i in (a, b, d)],
+        db.up_next_order(),
+    )
+    assert c.post("/device/report", json=batch).get_json()["failed"] == []
+    snap2 = (
+        [(i, db.get_episode(i)["status"], db.get_episode(i)["resume_seconds"],
+          db.get_episode(i)["resume_at"], db.get_episode(i)["played_at"])
+         for i in (a, b, d)],
+        db.up_next_order(),
+    )
+    assert snap2 == snap
+
+
+def test_progress_trailing_its_own_ended_does_not_bank_a_place(env) -> None:
+    c, db, _, _ = env
+    make_feed(db, "showa", 1)
+    ep = db.episodes_with_status("new")[0]["id"]
+    c.post("/device/report", json=_rep(ep, 1800, "ended", "2026-09-08T12:00:00Z"))
+    c.post("/device/report", json=_rep(ep, 1795, "progress", "2026-09-08T12:00:00Z"))
+    c.post("/device/report", json=_rep(ep, 1790, "progress", "2026-09-08T11:59:59Z"))
+    row = db.get_episode(ep)
+    assert row["status"] == "played" and row["resume_seconds"] is None
+
+
+def test_archived_and_heard_listens_bank_place_without_leading_and_ended_marks_heard(
+        env) -> None:
+    c, db, dj, _ = env
+    make_feed(db, "showa", 3)
+    eps = db.episodes_with_status("new")
+    head, arch, heard = eps[0]["id"], eps[1]["id"], eps[2]["id"]
+    db.set_up_next([head])
+    db.archive_episode(arch)
+    db.mark_played(heard, "2026-09-08T09:00:00Z")
+
+    c.post("/device/report", json=_rep(arch, 600, "progress", "2026-09-08T11:00:00Z"))
+    row_a = db.get_episode(arch)
+    assert row_a["status"] == "archived" and row_a["resume_seconds"] == 600
+    assert db.up_next_order() == [head]
+
+    c.post("/device/report", json=_rep(heard, 900, "progress", "2026-09-08T11:05:00Z"))
+    row_h = db.get_episode(heard)
+    assert row_h["status"] == "played" and row_h["resume_seconds"] == 900
+    assert db.up_next_order() == [head]
+
+    c.post("/device/report", json=_rep(arch, 1800, "ended", "2026-09-08T12:00:00Z"))
+    row_a2 = db.get_episode(arch)
+    assert row_a2["status"] == "played" and row_a2["review"] is None
+    assert row_a2["resume_seconds"] is None
+
+
+def test_heard_and_start_over_on_a_book(env) -> None:
+    c, db, _, _ = env
+    fid = make_feed(db, "saga", 1, duration=72_000, kind="series")
+    book = db.episodes_for_feed(fid)[0]["id"]
+    db.set_resume(book, 3600, "2026-09-08T11:00:00Z")
+
+    c.post("/device/report", json=_rep(book, 3600, "heard", "2026-09-08T11:30:00Z"))
+    row = db.get_episode(book)
+    assert row["status"] == "played" and row["resume_seconds"] == 3600
+
+    # start_over older than banked Place is dropped.
+    c.post("/device/report", json=_rep(book, 0, "start_over", "2026-09-08T10:00:00Z"))
+    assert db.get_episode(book)["resume_seconds"] == 3600
+
+    # Newer start_over clears Place.
+    c.post("/device/report", json=_rep(book, 0, "start_over", "2026-09-08T12:00:00Z"))
+    assert db.get_episode(book)["resume_seconds"] is None
+
+
+def test_duration_fills_unknown_and_never_overwrites_known(env) -> None:
+    c, db, _, _ = env
+    fid = make_feed(db, "nolen", 1, duration=None)
+    ep = db.episodes_for_feed(fid)[0]["id"]
+    assert db.get_episode(ep)["duration_seconds"] is None
+
+    c.post("/device/report",
+           json=_rep(ep, 100, "progress", "2026-09-08T11:00:00Z", duration=3600))
+    assert db.get_episode(ep)["duration_seconds"] == 3600
+
+    c.post("/device/report",
+           json=_rep(ep, 200, "progress", "2026-09-08T11:05:00Z", duration=9999))
+    assert db.get_episode(ep)["duration_seconds"] == 3600
+
+
+# ── validation, partial batch failure, and usage logging ──────────────
+def test_batch_applies_valid_entries_and_reports_failed_indexes(env) -> None:
+    c, db, _, _ = env
+    make_feed(db, "showa", 1)
+    ep = db.episodes_with_status("new")[0]["id"]
+    resp = c.post("/device/report", json={"reports": [
+        _rep(ep, 300, "progress", "2026-09-08T11:00:00Z"),
+        _rep(9999, 100, "progress", "2026-09-08T11:01:00Z"),
+    ]})
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["ok"] is True and body["error"] is None
+    assert body["failed"] == [{"index": 1, "error": "no such episode"}]
+    assert db.get_episode(ep)["resume_seconds"] == 300
+
+    assert c.post("/device/report", data="not json",
+                  content_type="application/json").status_code == 400
+    assert c.post("/device/report", json={"reports": "nope"}).status_code == 400
+
+
+@pytest.mark.parametrize("bad_at", ["yesterday", 1700000000, "2026-09-08T11:00:00"])
+def test_invalid_at_is_rejected_without_touching_state_or_recent_listen(
+        env, bad_at) -> None:
+    c, db, dj, _ = env
+    make_feed(db, "showa", 2)
+    a, b = (e["id"] for e in db.episodes_with_status("new"))
+
+    # Single report: 400, changes nothing including recent-listen entry.
+    resp = c.post("/device/report", json=_rep(a, 500, "progress", bad_at))
+    assert resp.status_code == 400
+    assert resp.get_json()["ok"] is False
+    assert db.get_episode(a)["resume_seconds"] is None
+    assert db.kv_get(dj._RECENT_LISTEN_KEY) is None
+
+    # In a batch: fails that entry and applies the rest.
+    resp = c.post("/device/report", json={"reports": [
+        _rep(a, 500, "progress", bad_at),
+        _rep(b, 600, "progress", "2026-09-08T11:00:00Z"),
+    ]})
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert len(body["failed"]) == 1 and body["failed"][0]["index"] == 0
+    assert db.get_episode(a)["resume_seconds"] is None
+    assert db.get_episode(b)["resume_seconds"] == 600
+
+
+def test_usage_counts_one_skip_inside_a_batch(env) -> None:
+    c, db, _, _ = env
+    make_feed(db, "showa", 3)
+    a, b, d = (e["id"] for e in db.episodes_with_status("new"))
+    c.post("/device/report", json={"reports": [
+        _rep(a, 100, "progress", "2026-09-08T11:00:00Z"),
+        _rep(b, 1800, "ended", "2026-09-08T11:10:00Z"),
+        _rep(d, 200, "skip", "2026-09-08T11:15:00Z"),
+    ]})
+    rows = [r for r in db.usage_summary("2000-01-01T00:00:00Z")
+            if "/device/" in r["action"]]
+    assert [(r["action"], r["count"]) for r in rows] == [
+        ("POST /device/report/skip", 1)]
